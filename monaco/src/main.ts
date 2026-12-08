@@ -6,6 +6,8 @@ import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
 import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 import { downloadFile, readFiles, type OpenedFile } from './files';
 import { serializeState, type EditorState, type LayoutState } from './state';
+import { getPiBridge, isDesktopMode, PiConversation, PI_STATUS_TEXT } from './pi';
+import type { PiBridge, PiLaunchResult, PiSendResult } from './pi-protocol';
 import './style.css';
 
 document.body.classList.toggle('desktop', __APP_MODE__ === 'desktop');
@@ -51,20 +53,39 @@ themeObserver.observe(document.documentElement, { attributes: true, attributeFil
 themeObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
 
 interface FileTab {
+  kind: 'file';
   name: string;
   model: monaco.editor.ITextModel;
   savedVersion: number;
   viewState: monaco.editor.ICodeEditorViewState | null;
   preview: boolean;
 }
+interface PiTab {
+  kind: 'pi';
+  name: string;
+  preview: false;
+  container: HTMLDivElement;
+  directoryElement: HTMLElement;
+  folderButton: HTMLButtonElement;
+  outputModel: monaco.editor.ITextModel;
+  promptModel: monaco.editor.ITextModel;
+  outputEditor: monaco.editor.IStandaloneCodeEditor;
+  promptEditor: monaco.editor.IStandaloneCodeEditor;
+  sendButton: HTMLButtonElement;
+  statusElement: HTMLElement;
+  conversation: PiConversation;
+  sessionId: string | null;
+  closing: boolean;
+}
+type Tab = FileTab | PiTab;
 interface Group {
   root: HTMLDivElement;
   tabsElement: HTMLDivElement;
   editorElement: HTMLDivElement;
   editor: monaco.editor.IStandaloneCodeEditor;
   emptyModel: monaco.editor.ITextModel;
-  tabs: FileTab[];
-  active: FileTab | null;
+  tabs: Tab[];
+  active: Tab | null;
 }
 
 const groupsElement: HTMLElement = element('groups', HTMLElement);
@@ -74,11 +95,21 @@ const groups: Group[] = [];
 let activeGroup: Group;
 let nextId: number = 0;
 let nextGroupId: number = 0;
-let dragged: { tab: FileTab; group: Group } | null = null;
+let dragged: { tab: Tab; group: Group } | null = null;
 let openingPreview: boolean = false;
 
-function dirty(tab: FileTab): boolean {
-  return tab.model.getAlternativeVersionId() !== tab.savedVersion;
+function dirty(tab: Tab): boolean {
+  return tab.kind === 'file' && tab.model.getAlternativeVersionId() !== tab.savedVersion;
+}
+
+function syncGroupViews(group: Group): void {
+  group.editorElement.classList.toggle('hidden-pane', group.active?.kind === 'pi');
+  for (const tab of group.tabs) {
+    if (tab.kind === 'pi') {
+      tab.container.classList.toggle('hidden-pane', group.active !== tab);
+      if (group.active === tab) { tab.outputEditor.layout(); tab.promptEditor.layout(); }
+    }
+  }
 }
 
 function focusGroup(group: Group): void {
@@ -87,37 +118,48 @@ function focusGroup(group: Group): void {
   status.textContent = group.active?.name ?? 'Open a file to begin.';
 }
 
-function activate(group: Group, tab: FileTab): void {
-  if (group.active && group.active !== tab) group.active.viewState = group.editor.saveViewState();
+function activate(group: Group, tab: Tab): void {
+  if (group.active && group.active !== tab && group.active.kind === 'file') group.active.viewState = group.editor.saveViewState();
   group.active = tab;
-  group.editor.updateOptions({ readOnly: false });
-  group.editor.setModel(tab.model);
-  if (tab.viewState) group.editor.restoreViewState(tab.viewState);
+  if (tab.kind === 'file') {
+    group.editor.updateOptions({ readOnly: false });
+    group.editor.setModel(tab.model);
+    if (tab.viewState) group.editor.restoreViewState(tab.viewState);
+  }
+  syncGroupViews(group);
   focusGroup(group);
-  group.editor.focus();
+  if (tab.kind === 'file') group.editor.focus();
+  else tab.promptEditor.focus();
   renderTabs(group);
 }
 
-function removeTab(group: Group, tab: FileTab): void {
+function removeTab(group: Group, tab: Tab): void {
   const index: number = group.tabs.indexOf(tab);
   if (index < 0) return;
   group.tabs.splice(index, 1);
   if (group.active === tab) {
-    tab.viewState = group.editor.saveViewState();
+    if (tab.kind === 'file') tab.viewState = group.editor.saveViewState();
     group.active = null;
-    group.editor.setModel(group.emptyModel);
-    group.editor.updateOptions({ readOnly: true });
-    const next: FileTab | undefined = group.tabs[Math.min(index, group.tabs.length - 1)];
+    if (tab.kind === 'file') {
+      group.editor.setModel(group.emptyModel);
+      group.editor.updateOptions({ readOnly: true });
+    }
+    const next: Tab | undefined = group.tabs[Math.min(index, group.tabs.length - 1)];
     if (next) activate(group, next);
-    else if (activeGroup === group) focusGroup(group);
+    else if (activeGroup === group) {
+      syncGroupViews(group);
+      focusGroup(group);
+    }
   }
+  syncGroupViews(group);
   renderTabs(group);
 }
 
-function closeTab(group: Group, tab: FileTab): void {
-  if (dirty(tab) && !window.confirm(`Discard unsaved changes to ${tab.name}?`)) return;
+function closeTab(group: Group, tab: Tab): void {
+  if (tab.kind === 'file' && dirty(tab) && !window.confirm(`Discard unsaved changes to ${tab.name}?`)) return;
   removeTab(group, tab);
-  tab.model.dispose();
+  if (tab.kind === 'file') tab.model.dispose();
+  else disposePiTab(tab);
   if (group.tabs.length === 0 && groups.length > 1) {
     const parent: HTMLElement | null = group.root.parentElement;
     const destination: Group | undefined = groups.find((item: Group): boolean => item !== group && (parent?.contains(item.root) ?? false))
@@ -131,7 +173,7 @@ function closeTab(group: Group, tab: FileTab): void {
   }
 }
 
-function moveTab(source: Group, target: Group, tab: FileTab, targetTab: FileTab | null): void {
+function moveTab(source: Group, target: Group, tab: Tab, targetTab: Tab | null): void {
   if (source === target && tab === targetTab) return;
   const oldIndex: number = source.tabs.indexOf(tab);
   if (oldIndex < 0) return;
@@ -145,6 +187,7 @@ function moveTab(source: Group, target: Group, tab: FileTab, targetTab: FileTab 
   }
   // Moved tabs are pinned so they cannot unexpectedly replace a preview in the destination.
   tab.preview = false;
+  if (tab.kind === 'pi') target.root.appendChild(tab.container);
   removeTab(source, tab);
   target.tabs.splice(targetIndex, 0, tab);
   activate(target, tab);
@@ -270,29 +313,33 @@ function renderTabs(group: Group): void {
     select.setAttribute('aria-selected', String(tab === group.active));
     select.textContent = `${tab.name}${dirty(tab) ? ' •' : ''}`;
     select.addEventListener('click', (): void => activate(group, tab));
-    select.addEventListener('dblclick', (): void => { tab.preview = false; renderTabs(group); });
-    const pin: HTMLButtonElement = document.createElement('button');
-    pin.type = 'button';
-    pin.className = 'pin';
-    pin.textContent = tab.preview ? '◇' : '◆';
-    pin.setAttribute('aria-label', `${tab.preview ? 'Pin' : 'Make preview'} ${tab.name}`);
-    pin.disabled = dirty(tab);
-    pin.addEventListener('click', (): void => {
-      if (tab.preview) tab.preview = false;
-      else {
-        const existing: FileTab | undefined = group.tabs.find((item: FileTab): boolean => item.preview && item !== tab);
-        if (existing) { removeTab(group, existing); existing.model.dispose(); }
-        tab.preview = true;
-      }
-      renderTabs(group);
-    });
+    if (tab.kind === 'file') select.addEventListener('dblclick', (): void => { tab.preview = false; renderTabs(group); });
+    const pin: HTMLButtonElement | null = tab.kind === 'file' ? document.createElement('button') : null;
+    if (pin) {
+      pin.type = 'button';
+      pin.className = 'pin';
+      pin.textContent = tab.preview ? '◇' : '◆';
+      pin.setAttribute('aria-label', `${tab.preview ? 'Pin' : 'Make preview'} ${tab.name}`);
+      pin.disabled = dirty(tab);
+      pin.addEventListener('click', (): void => {
+        if (tab.preview) tab.preview = false;
+        else {
+          const existing: FileTab | undefined = group.tabs.find((item: Tab): item is FileTab => item.kind === 'file' && item.preview && item !== tab);
+          if (existing) { removeTab(group, existing); existing.model.dispose(); }
+          tab.preview = true;
+        }
+        renderTabs(group);
+      });
+    }
     const close: HTMLButtonElement = document.createElement('button');
     close.type = 'button';
     close.className = 'close';
     close.textContent = '×';
     close.setAttribute('aria-label', `Close ${tab.name}`);
     close.addEventListener('click', (): void => closeTab(group, tab));
-    wrapper.append(select, pin, close);
+    wrapper.append(select);
+    if (pin) wrapper.append(pin);
+    wrapper.append(close);
     group.tabsElement.append(wrapper);
   }
 }
@@ -327,20 +374,7 @@ function createGroup(): Group {
   const editor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(editorElement, { model: emptyModel, readOnly: true, theme: 'app-theme', automaticLayout: true });
   const group: Group = { root, tabsElement, editorElement, editor, emptyModel, tabs: [], active: null };
   groups.push(group);
-  const commands: [string, string, () => void][] = [
-    ['open', 'File: Open Files', (): void => openFiles(false)],
-    ['preview', 'File: Open Preview', (): void => openFiles(true)],
-    ['split-right', 'View: Split Right', (): void => split('row')],
-    ['split-down', 'View: Split Down', (): void => split('column')],
-    ['close-group', 'View: Close Group', closeGroup],
-    ['export-state', 'Diagnostics: Export State', exportState],
-  ];
-  for (const [id, label, run] of commands) {
-    editor.addAction({ id: `app.${id}`, label, run: (): void => {
-      focusGroup(group);
-      run();
-    } });
-  }
+  registerGroupActions(editor, (): Group => group);
   editor.onDidFocusEditorText((): void => focusGroup(group));
   root.addEventListener('pointerdown', (): void => focusGroup(group));
   tabsElement.addEventListener('dragover', (event: DragEvent): void => { if (dragged) event.preventDefault(); });
@@ -364,7 +398,7 @@ function createGroup(): Group {
     event.preventDefault();
     const edge: DropEdge = getDropEdge(editorElement, event);
     delete editorElement.dataset.dropEdge;
-    const source: { tab: FileTab; group: Group } = dragged;
+    const source: { tab: Tab; group: Group } = dragged;
     dragged = null;
     if (edge === 'center') {
       moveTab(source.group, group, source.tab, null);
@@ -378,9 +412,27 @@ function createGroup(): Group {
   return group;
 }
 
+function registerGroupActions(editor: monaco.editor.IStandaloneCodeEditor, getGroup: () => Group): void {
+  const commands: [string, string, () => void][] = [
+    ['open', 'File: Open Files', (): void => openFiles(false)],
+    ['preview', 'File: Open Preview', (): void => openFiles(true)],
+    ['split-right', 'View: Split Right', (): void => split('row')],
+    ['split-down', 'View: Split Down', (): void => split('column')],
+    ['close-group', 'View: Close Group', closeGroup],
+    ['export-state', 'Diagnostics: Export State', exportState],
+  ];
+  if (isDesktopMode()) commands.push(['pi-gui', 'Pi GUI: New Session Tab', (): void => newPiTab(getGroup())]);
+  for (const [id, label, run] of commands) {
+    editor.addAction({ id: `app.${id}`, label, run: (): void => {
+      focusGroup(getGroup());
+      run();
+    } });
+  }
+}
+
 function addFile(group: Group, file: OpenedFile, preview: boolean): void {
   if (preview) {
-    const existing: FileTab | undefined = group.tabs.find((item: FileTab): boolean => item.preview);
+    const existing: FileTab | undefined = group.tabs.find((item: Tab): item is FileTab => item.kind === 'file' && item.preview);
     if (existing) { removeTab(group, existing); existing.model.dispose(); }
   }
   const uri: monaco.Uri = monaco.Uri.from({ scheme: 'inmemory', path: `/${nextId++}/${file.name}` });
@@ -388,7 +440,7 @@ function addFile(group: Group, file: OpenedFile, preview: boolean): void {
     item.extensions?.some((extension: string): boolean => file.name.toLowerCase().endsWith(extension.toLowerCase())) ?? false,
   )?.id;
   const model: monaco.editor.ITextModel = monaco.editor.createModel(file.content, language, uri);
-  const tab: FileTab = { name: file.name, model, savedVersion: model.getAlternativeVersionId(), viewState: null, preview };
+  const tab: FileTab = { kind: 'file', name: file.name, model, savedVersion: model.getAlternativeVersionId(), viewState: null, preview };
   model.onDidChangeContent((): void => {
     if (dirty(tab)) tab.preview = false;
     const owner: Group | undefined = groups.find((item: Group): boolean => item.tabs.includes(tab));
@@ -396,6 +448,183 @@ function addFile(group: Group, file: OpenedFile, preview: boolean): void {
       renderTabs(owner);
     }
   });
+  group.tabs.push(tab);
+  activate(group, tab);
+}
+
+
+// ---------------------------------------------------------------------------
+// pi-gui: desktop-only Pi session tabs (see src/pi.ts and desktop/main.ts).
+// ---------------------------------------------------------------------------
+
+function updatePiSend(tab: PiTab): void {
+  const promptEmpty: boolean = tab.promptModel.getValue().trim().length === 0;
+  tab.sendButton.disabled = tab.sessionId === null || promptEmpty
+    || tab.conversation.status === 'launching' || tab.conversation.working;
+}
+
+function startPiSession(tab: PiTab, directory: string): void {
+  const bridge: PiBridge | null = getPiBridge();
+  if (!bridge) return;
+  const previous: string | null = tab.sessionId;
+  tab.sessionId = null;
+  tab.conversation.detach();
+  tab.directoryElement.textContent = directory;
+  if (previous !== null) tab.outputModel.setValue('');
+  tab.conversation.begin(directory, previous !== null);
+  updatePiSend(tab);
+  const launch = (): void => {
+    void bridge.launch(directory).then((result: PiLaunchResult): void => {
+      if (tab.closing || tab.sessionId !== null) {
+        if (result.ok) void bridge.close(result.id);
+        return;
+      }
+      if (!result.ok) {
+        tab.conversation.handle({ type: 'launch-failed', error: result.error });
+        updatePiSend(tab);
+        return;
+      }
+      tab.sessionId = result.id;
+      tab.conversation.bind(bridge, result.id);
+      tab.conversation.markReady();
+      updatePiSend(tab);
+    }).catch((error: unknown): void => {
+      if (tab.closing || tab.sessionId !== null) return;
+      tab.conversation.handle({ type: 'launch-failed', error: String(error) });
+      updatePiSend(tab);
+    });
+  };
+  if (previous !== null) void bridge.close(previous).then(launch).catch(launch);
+  else launch();
+}
+
+async function submitPiPrompt(tab: PiTab): Promise<void> {
+  const bridge: PiBridge | null = getPiBridge();
+  if (!bridge || tab.sessionId === null || tab.closing) return;
+  const prompt: string = tab.promptModel.getValue().trim();
+  if (prompt.length === 0 || tab.conversation.working || tab.conversation.status === 'launching') return;
+  tab.conversation.noteUserPrompt(prompt);
+  tab.promptModel.setValue('');
+  tab.conversation.markSubmitted();
+  updatePiSend(tab);
+  const result: PiSendResult = await bridge.send(tab.sessionId, prompt).catch((error: unknown): PiSendResult => ({ ok: false, error: String(error) }));
+  if (tab.closing || tab.sessionId === null) return;
+  if (!result.ok) {
+    tab.conversation.handle({ type: 'prompt-rejected', prompt, error: `Could not send the prompt: ${result.error}` });
+    updatePiSend(tab);
+  }
+}
+
+function disposePiTab(tab: PiTab): void {
+  tab.closing = true;
+  const bridge: PiBridge | null = getPiBridge();
+  const sessionId: string | null = tab.sessionId;
+  tab.sessionId = null;
+  if (bridge && sessionId) void bridge.close(sessionId);
+  tab.conversation.detach();
+  tab.outputEditor.dispose();
+  tab.promptEditor.dispose();
+  tab.outputModel.dispose();
+  tab.promptModel.dispose();
+  tab.container.remove();
+}
+
+function createPiTab(group: Group, name: string): PiTab {
+  const container: HTMLDivElement = document.createElement('div');
+  container.className = 'pi-view';
+  container.setAttribute('role', 'group');
+  container.setAttribute('aria-label', `${name} pi-gui session`);
+  const directoryRow: HTMLDivElement = document.createElement('div');
+  directoryRow.className = 'pi-directory-row';
+  const folderButton: HTMLButtonElement = document.createElement('button');
+  folderButton.type = 'button';
+  folderButton.className = 'pi-folder';
+  folderButton.textContent = 'Choose folder…';
+  const directoryElement: HTMLSpanElement = document.createElement('span');
+  directoryElement.className = 'pi-directory';
+  directoryElement.setAttribute('role', 'status');
+  directoryElement.textContent = 'No working directory selected.';
+  directoryRow.append(folderButton, directoryElement);
+  const outputElement: HTMLDivElement = document.createElement('div');
+  outputElement.className = 'pi-output';
+  const promptElement: HTMLDivElement = document.createElement('div');
+  promptElement.className = 'pi-prompt';
+  const actions: HTMLDivElement = document.createElement('div');
+  actions.className = 'pi-actions';
+  const sendButton: HTMLButtonElement = document.createElement('button');
+  sendButton.type = 'button';
+  sendButton.className = 'pi-send';
+  sendButton.textContent = 'Send';
+  const statusElement: HTMLSpanElement = document.createElement('span');
+  statusElement.className = 'pi-status';
+  statusElement.setAttribute('role', 'status');
+  statusElement.textContent = PI_STATUS_TEXT.idle;
+  actions.append(sendButton, statusElement);
+  container.append(directoryRow, outputElement, promptElement, actions);
+  group.root.append(container);
+  const outputModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-output/${nextId++}` }));
+  const promptModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-prompt/${nextId++}` }));
+  const outputEditor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(outputElement, { model: outputModel, readOnly: true, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', minimap: { enabled: false } });
+  const promptEditor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(promptElement, { model: promptModel, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', minimap: { enabled: false } });
+  registerGroupActions(promptEditor, (): Group => groups.find((item: Group): boolean => item.tabs.some((entry: Tab): boolean => entry.kind === 'pi' && entry.container === container)) ?? activeGroup);
+  let tail: string | null = null;
+  const committedOutput = (): string => {
+    const current: string = outputModel.getValue();
+    if (tail === null || !current.endsWith(tail)) return current;
+    const prefix: string = current.slice(0, -tail.length);
+    return prefix.endsWith('\n') ? prefix.slice(0, -1) : prefix;
+  };
+  const renderOutput = (committed: string): void => {
+    outputModel.setValue([committed, tail].filter((part): part is string => part !== null && part !== '').join('\n'));
+  };
+  const tab: PiTab = {
+    kind: 'pi', name, preview: false, container, directoryElement, folderButton,
+    outputModel, promptModel, outputEditor, promptEditor, sendButton, statusElement,
+    conversation: new PiConversation(
+      (lines: string[]): void => {
+        const text: string = lines.join('\n');
+        const current: string = committedOutput();
+        renderOutput(current === '' ? text : `${current}\n${text}`);
+      },
+      (text: string): void => { statusElement.textContent = text; updatePiSend(tab); },
+      (value: string | null): void => {
+        const current: string = committedOutput();
+        tail = value;
+        renderOutput(current);
+      },
+    ),
+    sessionId: null,
+    closing: false,
+  };
+  folderButton.addEventListener('click', (): void => {
+    const bridge: PiBridge | null = getPiBridge();
+    if (!bridge) return;
+    folderButton.disabled = true;
+    void bridge.pickFolder().then((directory: string | null): void => {
+      if (tab.closing) return;
+      if (directory === null) {
+        statusElement.textContent = 'Folder selection cancelled; the current session is unchanged.';
+        return;
+      }
+      startPiSession(tab, directory);
+    }).catch((error: unknown): void => {
+      statusElement.textContent = `Could not open the folder picker: ${String(error)}`;
+    }).finally((): void => { folderButton.disabled = tab.closing; });
+  });
+  sendButton.addEventListener('click', (): void => { void submitPiPrompt(tab); });
+  promptEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, (): void => { void submitPiPrompt(tab); });
+  promptModel.onDidChangeContent((): void => { updatePiSend(tab); });
+  updatePiSend(tab);
+  return tab;
+}
+
+function newPiTab(group: Group): void {
+  if (!isDesktopMode() || getPiBridge() === null) return;
+  let name: string = 'pi-gui';
+  let suffix: number = 1;
+  const allNames: string[] = groups.flatMap((item: Group): string[] => item.tabs.map((tab: Tab): string => tab.name));
+  while (allNames.includes(name)) name = `pi-gui ${++suffix}`;
+  const tab: PiTab = createPiTab(group, name);
   group.tabs.push(tab);
   activate(group, tab);
 }
@@ -412,13 +641,17 @@ function newFile(): void {
   const base: string = 'Untitled';
   let name: string = base;
   let suffix: number = 1;
-  while (groups.some((group: Group): boolean => group.tabs.some((tab: FileTab): boolean => tab.name === name))) name = `${base} ${++suffix}`;
+  while (groups.some((group: Group): boolean => group.tabs.some((tab: Tab): boolean => tab.name === name))) name = `${base} ${++suffix}`;
   addFile(activeGroup, { name, content: '' }, false);
 
 }
 element('new-file', HTMLButtonElement).addEventListener('click', (): void => newFile());
 element('new-text', HTMLButtonElement).addEventListener('click', (): void => newFile());
 element('open-file', HTMLButtonElement).addEventListener('click', (): void => openFiles(false));
+element('new-pi', HTMLButtonElement).addEventListener('click', (): void => {
+  if (!isDesktopMode()) return;
+  newPiTab(activeGroup);
+});
 newMenuButton.addEventListener('click', (): void => {
   newMenu.hidden = !newMenu.hidden;
   newMenuButton.setAttribute('aria-expanded', String(!newMenu.hidden));
@@ -430,8 +663,9 @@ document.addEventListener('keydown', (event: KeyboardEvent): void => {
   if (event.key === 'Escape' && !newMenu.hidden) { closeNewMenu(); newMenuButton.focus(); }
 });
 element('command-search', HTMLInputElement).addEventListener('focus', (): void => {
-  activeGroup.editor.focus();
-  activeGroup.editor.trigger('toolbar', 'editor.action.quickCommand', null);
+  const editor: monaco.editor.IStandaloneCodeEditor = activeGroup.active?.kind === 'pi' ? activeGroup.active.promptEditor : activeGroup.editor;
+  editor.focus();
+  editor.trigger('toolbar', 'editor.action.quickCommand', null);
 });
 function openFiles(preview: boolean): void {
   openingPreview = preview;
@@ -464,7 +698,7 @@ function captureLayout(node: Element): LayoutState {
   const group: Group | undefined = groups.find((item: Group): boolean => item.root === node);
   if (group) {
     return {
-      t: group.tabs.map((tab: FileTab): [string, number] => [tab.name, (dirty(tab) ? 1 : 0) | (tab.preview ? 2 : 0)]),
+      t: group.tabs.map((tab: Tab): [string, number] => [tab.name, (dirty(tab) ? 1 : 0) | (tab.preview ? 2 : 0)]),
       a: group.active ? group.tabs.indexOf(group.active) : -1,
       f: group === activeGroup,
     };
@@ -496,4 +730,10 @@ function exportState(): void {
 }
 window.addEventListener('beforeunload', (event: BeforeUnloadEvent): void => {
   if (groups.some((group: Group): boolean => group.tabs.some(dirty))) event.preventDefault();
+  const bridge: PiBridge | null = getPiBridge();
+  if (bridge) {
+    for (const group of groups) for (const tab of group.tabs) {
+      if (tab.kind === 'pi' && tab.sessionId !== null) void bridge.close(tab.sessionId);
+    }
+  }
 });

@@ -32,7 +32,8 @@ mkdirSync('coverage', { recursive: true });
 runMode('browser');
 console.log('\n=== BUILDING INSTRUMENTED DESKTOP APP ===');
 const built: boolean = run('npx', ['vite', 'build', '--mode', 'desktop'], { ...process.env, VITE_COVERAGE: 'true' }) &&
-  run('npx', ['esbuild', 'desktop/main.ts', '--bundle', '--platform=node', '--format=cjs', '--external:electron', '--outfile=desktop-dist/main.cjs']);
+  run('npx', ['esbuild', 'desktop/main.ts', '--bundle', '--platform=node', '--format=cjs', '--external:electron', '--outfile=desktop-dist/main.cjs']) &&
+  run('npx', ['esbuild', 'desktop/preload.ts', '--bundle', '--platform=node', '--format=cjs', '--external:electron', '--outfile=desktop-dist/preload.cjs']);
 if (built) runMode('desktop');
 else { console.error('Desktop test build failed.'); failed = true; }
 process.exit(failed ? 1 : 0);

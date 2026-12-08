@@ -16,7 +16,7 @@
     "dev": "vite --host 127.0.0.1",
     "check": "tsc --noEmit && tsc -p tsconfig.desktop.json && eslint src desktop",
     "build": "npm run check && vite build",
-    "build:desktop": "npm run check && vite build --mode desktop && esbuild desktop/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=desktop-dist/main.cjs && electron-builder --win portable --x64",
+    "build:desktop": "npm run check && vite build --mode desktop && esbuild desktop/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=desktop-dist/main.cjs && esbuild desktop/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=desktop-dist/preload.cjs && electron-builder --win portable --x64",
     "test": "node scripts/test.ts"
   },
   "dependencies": {

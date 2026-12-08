@@ -7,6 +7,14 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 const downloadDirs: WeakMap<Page, string> = new WeakMap();
 const applications: WeakMap<Page, ElectronApplication> = new WeakMap();
 
+export async function setFolderPick(page: Page, directory: string | null): Promise<void> {
+  const application: ElectronApplication | undefined = applications.get(page);
+  if (!application) throw new Error('Desktop application unavailable');
+  await application.evaluate((_electron, value: string): void => {
+    (globalThis as typeof globalThis & { testFolderPick?: string }).testFolderPick = value;
+  }, directory ?? '');
+}
+
 export async function desktopMenuIsRemoved(page: Page): Promise<boolean> {
   const application: ElectronApplication | undefined = applications.get(page);
   if (!application) throw new Error('Desktop application unavailable');
