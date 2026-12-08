@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.nyc_output/
+.nyc_output-browser/
+.nyc_output-desktop/
+test-results/
+playwright-report/
+desktop-dist/
+release/

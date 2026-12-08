@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Editor state version 2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "m", "b", "w", "l"],
+  "properties": {
+    "v": { "const": 2 },
+    "m": { "enum": ["web", "desktop"] },
+    "b": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+    "w": { "type": "array", "items": [{ "type": "integer", "minimum": 0 }, { "type": "integer", "minimum": 0 }], "minItems": 2, "maxItems": 2 },
+    "l": { "$ref": "#/definitions/node" }
+  },
+  "definitions": {
+    "node": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["t", "a", "f"],
+          "properties": {
+            "t": { "type": "array", "items": { "type": "array", "items": [{ "type": "string" }, { "type": "integer", "minimum": 0, "maximum": 3 }], "minItems": 2, "maxItems": 2 } },
+            "a": { "type": "integer", "minimum": -1 },
+            "f": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["d", "p", "c"],
+          "properties": {
+            "d": { "enum": ["r", "c"] },
+            "p": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "c": { "type": "array", "items": [{ "$ref": "#/definitions/node" }, { "$ref": "#/definitions/node" }], "minItems": 2, "maxItems": 2 }
+          }
+        }
+      ]
+    }
+  }
+}
