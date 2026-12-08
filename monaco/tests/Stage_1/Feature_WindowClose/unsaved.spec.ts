@@ -21,11 +21,11 @@ test.afterEach(async ({ page }: { page: Page }): Promise<void> => { await collec
 
 test('a clean editor can be closed', async ({ page }: { page: Page }): Promise<void> => {
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Open files' })).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: 'Search commands' })).toBeVisible();
   await collect(page);
   await attemptClose(page, true);
   if (process.env.TEST_MODE === 'desktop') await expect.poll((): boolean => page.isClosed()).toBe(true);
-  else await expect(page.getByRole('button', { name: 'Open files' })).toBeVisible();
+  else await expect(page.getByRole('searchbox', { name: 'Search commands' })).toBeVisible();
 });
 
 test('can keep editing or discard changes when closing', async ({ page }: { page: Page }): Promise<void> => {

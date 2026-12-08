@@ -3,7 +3,7 @@
  * and horizontal splits coexist, and removing a nested group collapses its
  * container without disturbing other groups.
  */
-import { test, expect, type Page, type Locator } from '../../fixtures';
+import { runCommand, test, expect, type Page, type Locator } from '../../fixtures';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -18,13 +18,13 @@ test.afterEach(async ({ page }: { page: Page }): Promise<void> => {
 
 test('splits the middle of three columns without stacking its neighbors', async ({ page }: { page: Page }): Promise<void> => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Split right' }).click();
-  await page.getByRole('button', { name: 'Split right' }).click();
+  await runCommand(page, 'View: Split Right');
+  await runCommand(page, 'View: Split Right');
   const left: Locator = page.getByRole('region', { name: 'Editor group 1' });
   const middle: Locator = page.getByRole('region', { name: 'Editor group 2' });
   const right: Locator = page.getByRole('region', { name: 'Editor group 3' });
   await middle.locator('.tabs').click();
-  await page.getByRole('button', { name: 'Split down' }).click();
+  await runCommand(page, 'View: Split Down');
   const bottom: Locator = page.getByRole('region', { name: 'Editor group 4' });
   const a = await left.boundingBox();
   const b = await middle.boundingBox();
@@ -37,7 +37,7 @@ test('splits the middle of three columns without stacking its neighbors', async 
   expect(d.y).toBeGreaterThan(b.y);
   expect(a.height).toBeGreaterThan(b.height);
   expect(c.height).toBeGreaterThan(b.height);
-  await page.getByRole('button', { name: 'Close group' }).click();
+  await runCommand(page, 'View: Close Group');
   await expect(bottom).toHaveCount(0);
   const restored = await middle.boundingBox();
   if (!restored) throw new Error('Middle group not visible');

@@ -3,7 +3,7 @@
  * layout and tab metadata without exposing editor contents. It works for empty
  * editors and nested splits, including modified files.
  */
-import { test, expect, downloadFrom, type Page } from '../../fixtures';
+import { runCommand, test, expect, downloadFrom, type Page } from '../../fixtures';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -18,7 +18,7 @@ test.afterEach(async ({ page }: { page: Page }): Promise<void> => {
 });
 
 async function exported(page: Page): Promise<string> {
-  const download = await downloadFrom(page, async (): Promise<void> => { await page.getByRole('button', { name: 'Export state' }).click(); });
+  const download = await downloadFrom(page, async (): Promise<void> => { await runCommand(page, 'Diagnostics: Export State'); });
   expect(download.name).toBe('editor-state.json');
   const contents: string = download.contents;
   const data: unknown = JSON.parse(contents);
@@ -43,8 +43,8 @@ test('exports nested groups and modified flags without file contents', async ({ 
   await expect(page.getByRole('tab', { name: 'sample.txt' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Editor content' }).focus();
   await page.keyboard.type('x');
-  await page.getByRole('button', { name: 'Split right' }).click();
-  await page.getByRole('button', { name: 'Split down' }).click();
+  await runCommand(page, 'View: Split Right');
+  await runCommand(page, 'View: Split Down');
   const state: string = await exported(page);
   expect(state).not.toContain('SECRET_FILE_CONTENT');
   expect(JSON.parse(state)).toMatchObject({ v: 2, l: { d: 'r', c: [{ t: [['sample.txt', 1]] }, { d: 'c' }] } });

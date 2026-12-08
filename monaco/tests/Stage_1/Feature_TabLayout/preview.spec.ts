@@ -2,7 +2,7 @@
  * A group has at most one preview tab. Opening a new preview replaces the old
  * one, while pinning or editing a preview preserves it as a regular tab.
  */
-import { test, expect, type Page, type FileChooser } from '../../fixtures';
+import { runCommand, test, expect, type Page, type FileChooser } from '../../fixtures';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -17,7 +17,7 @@ test.afterEach(async ({ page }: { page: Page }): Promise<void> => {
 
 async function preview(page: Page, name: string): Promise<void> {
   const chooserPromise: Promise<FileChooser> = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: 'Open preview' }).click();
+  await runCommand(page, 'File: Open Preview');
   const chooser: FileChooser = await chooserPromise;
   await chooser.setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(name) });
   await expect(page.getByRole('tab', { name })).toBeVisible();

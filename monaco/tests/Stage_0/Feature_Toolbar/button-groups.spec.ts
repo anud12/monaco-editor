@@ -1,6 +1,6 @@
 /**
- * The toolbar presents related actions as accessible button groups that remain
- * visible and usable at both wide and narrow browser widths.
+ * The top bar offers an accessible command search at wide and narrow widths.
+ * Clicking it or focusing it with the keyboard opens Monaco's command palette.
  */
 import { test, expect, type Page } from '../../fixtures';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -15,17 +15,42 @@ test.afterEach(async ({ page }: { page: Page }): Promise<void> => {
   }
 });
 
-test('uses responsive button groups with accessible action buttons', async ({ page }: { page: Page }): Promise<void> => {
+test('opens the command palette from a responsive search field', async ({ page }: { page: Page }): Promise<void> => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto('/');
   const toolbar = page.locator('.toolbar');
-  await expect(page.getByRole('group', { name: 'File actions' })).toHaveCSS('display', 'flex');
-  await expect(page.getByRole('group', { name: 'Layout actions' }).getByRole('button')).toHaveCount(3);
-  await expect(page.getByRole('group', { name: 'Diagnostics' }).getByRole('button', { name: 'Export state' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Split right' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Open files' })).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'Search commands' });
+  await expect(search).toBeVisible();
+  await expect(toolbar.getByRole('button')).toHaveCount(0);
   const overflow: boolean = await toolbar.evaluate((node: HTMLElement): boolean => node.scrollWidth > node.clientWidth);
   expect(overflow).toBe(false);
-  await page.getByRole('button', { name: 'Split right' }).click();
+  await page.keyboard.press('Tab');
+  const input = page.locator('.quick-input-widget:visible input');
+  await expect(input).toBeVisible();
+  await input.fill('>View: Split Right');
+  await expect(page.locator('.quick-input-widget:visible .quick-input-list')).toContainText('View: Split Right');
+  await input.press('Enter');
   await expect(page.getByRole('region', { name: 'Editor group 2' })).toBeVisible();
+});
+
+test('fills the available top bar and leaves space for window controls', async ({ page }: { page: Page }): Promise<void> => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto('/');
+  const search = page.locator('.command-search');
+  const box = await search.boundingBox();
+  if (!box) throw new Error('Search field not visible');
+  expect(box.x).toBeCloseTo(100, 0);
+  const viewportWidth: number = await page.evaluate((): number => window.innerWidth);
+  if (process.env.TEST_MODE === 'desktop') {
+    const overlay = await page.evaluate((): { visible: boolean; x: number; width: number } => {
+      const controls = (navigator as Navigator & { windowControlsOverlay: { visible: boolean; getTitlebarAreaRect(): DOMRect } }).windowControlsOverlay;
+      const rect: DOMRect = controls.getTitlebarAreaRect();
+      return { visible: controls.visible, x: rect.x, width: rect.width };
+    });
+    expect(overlay.visible).toBe(true);
+    expect(box.x + box.width).toBeLessThanOrEqual(overlay.x + overlay.width);
+    expect(viewportWidth - box.x - box.width).toBeGreaterThanOrEqual(100);
+  } else {
+    expect(viewportWidth - box.x - box.width).toBeCloseTo(100, 0);
+  }
 });

@@ -16,10 +16,10 @@ test.afterEach(async ({ page }: { page: Page }): Promise<void> => {
   }
 });
 
-test('the application stylesheet defines only three literal colors', async ({ page }: { page: Page }): Promise<void> => {
+test('the application stylesheet defines only the four theme colors', async ({ page }: { page: Page }): Promise<void> => {
   await page.goto('/');
   const css: string = await readFile('src/style.css', 'utf8');
-  expect(css.match(/#[0-9a-f]{3,8}\b/gi)).toEqual(['#1e1e1e', '#dddddd', '#007acc']);
+  expect(css.match(/#[0-9a-f]{3,8}\b/gi)).toEqual(['#1e1e1e', '#dddddd', '#007acc', '#474747']);
   expect(css).not.toMatch(/\b(?:rgba?|hsla?)\s*\(/i);
 });
 
@@ -33,9 +33,9 @@ test('application chrome follows the theme variables', async ({ page }: { page: 
   });
   await expect(page.locator('.toolbar')).toHaveCSS('background-color', 'rgb(16, 17, 18)');
   await expect(page.locator('body')).toHaveCSS('color', 'rgb(193, 194, 195)');
-  await expect(page.getByRole('button', { name: 'Open files' })).toHaveCSS('border-top-color', 'rgb(119, 136, 153)');
+  await expect(page.locator('.command-search')).toHaveCSS('border-top-color', 'rgb(119, 136, 153)');
   await expect(page.locator('.group.focused')).toHaveCSS('border-top-color', 'rgb(69, 103, 137)');
-  await expect(page.getByRole('button', { name: 'Download file' })).toHaveCSS('opacity', '0.5');
+  await expect(page.locator('.command-search kbd')).toHaveCSS('opacity', '0.7');
   const overlay = await page.locator('.editor').evaluate((node: HTMLElement): { color: string; opacity: string } => {
     node.dataset.dropEdge = 'right';
     const style: CSSStyleDeclaration = getComputedStyle(node, '::after');

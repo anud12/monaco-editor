@@ -3,7 +3,7 @@
  * dropping in an existing editor's center moves the tab without creating a
  * group. Dirty content must survive these layout operations.
  */
-import { test, expect, type Page, type Locator } from '../../fixtures';
+import { runCommand, test, expect, type Page, type Locator } from '../../fixtures';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -57,7 +57,7 @@ test('moving a modified tab to the center of another group preserves edits', asy
   await page.keyboard.press('End');
   await page.keyboard.type(' changed');
   await expect(page.getByRole('tab', { name: /dirty.txt.*•/ })).toBeVisible();
-  await page.getByRole('button', { name: 'Split right' }).click();
+  await runCommand(page, 'View: Split Right');
   const first: Locator = page.getByRole('region', { name: 'Editor group 1' });
   const second: Locator = page.getByRole('region', { name: 'Editor group 2' });
   await first.getByRole('tab', { name: /dirty.txt/ }).locator('..').dragTo(second.locator('.editor'));

@@ -8,6 +8,8 @@ import { downloadFile, readFiles, type OpenedFile } from './files';
 import { serializeState, type EditorState, type LayoutState } from './state';
 import './style.css';
 
+document.body.classList.toggle('desktop', __APP_MODE__ === 'desktop');
+
 self.MonacoEnvironment = {
   getWorker(_workerId: string, label: string): Worker {
     if (label === 'json') return new JsonWorker();
@@ -59,14 +61,12 @@ interface Group {
   root: HTMLDivElement;
   tabsElement: HTMLDivElement;
   editor: monaco.editor.IStandaloneCodeEditor;
+  emptyModel: monaco.editor.ITextModel;
   tabs: FileTab[];
   active: FileTab | null;
 }
 
 const groupsElement: HTMLElement = element('groups', HTMLElement);
-const openButton: HTMLButtonElement = element('open', HTMLButtonElement);
-const previewButton: HTMLButtonElement = element('preview', HTMLButtonElement);
-const saveButton: HTMLButtonElement = element('save', HTMLButtonElement);
 const fileInput: HTMLInputElement = element('file-input', HTMLInputElement);
 const status: HTMLElement = element('status', HTMLElement);
 const groups: Group[] = [];
@@ -83,13 +83,13 @@ function dirty(tab: FileTab): boolean {
 function focusGroup(group: Group): void {
   activeGroup = group;
   for (const item of groups) item.root.classList.toggle('focused', item === group);
-  saveButton.disabled = group.active === null;
   status.textContent = group.active?.name ?? 'Open a file to begin.';
 }
 
 function activate(group: Group, tab: FileTab): void {
   if (group.active && group.active !== tab) group.active.viewState = group.editor.saveViewState();
   group.active = tab;
+  group.editor.updateOptions({ readOnly: false });
   group.editor.setModel(tab.model);
   if (tab.viewState) group.editor.restoreViewState(tab.viewState);
   focusGroup(group);
@@ -104,7 +104,8 @@ function removeTab(group: Group, tab: FileTab): void {
   if (group.active === tab) {
     tab.viewState = group.editor.saveViewState();
     group.active = null;
-    group.editor.setModel(null);
+    group.editor.setModel(group.emptyModel);
+    group.editor.updateOptions({ readOnly: true });
     const next: FileTab | undefined = group.tabs[Math.min(index, group.tabs.length - 1)];
     if (next) activate(group, next);
     else if (activeGroup === group) focusGroup(group);
@@ -116,6 +117,17 @@ function closeTab(group: Group, tab: FileTab): void {
   if (dirty(tab) && !window.confirm(`Discard unsaved changes to ${tab.name}?`)) return;
   removeTab(group, tab);
   tab.model.dispose();
+  if (group.tabs.length === 0 && groups.length > 1) {
+    const parent: HTMLElement | null = group.root.parentElement;
+    const destination: Group | undefined = groups.find((item: Group): boolean => item !== group && (parent?.contains(item.root) ?? false))
+      ?? groups.find((item: Group): boolean => item !== group);
+    const wasActive: boolean = activeGroup === group;
+    removeGroup(group);
+    if (wasActive && destination) {
+      focusGroup(destination);
+      destination.editor.focus();
+    }
+  }
 }
 
 function moveTab(source: Group, target: Group, tab: FileTab, targetTab: FileTab | null): void {
@@ -143,6 +155,7 @@ function removeGroup(group: Group): void {
   if (index < 0) return;
   groups.splice(index, 1);
   group.editor.dispose();
+  group.emptyModel.dispose();
   const parent: HTMLElement | null = group.root.parentElement;
   group.root.remove();
   if (parent?.classList.contains('split')) {
@@ -281,7 +294,6 @@ function renderTabs(group: Group): void {
     wrapper.append(select, pin, close);
     group.tabsElement.append(wrapper);
   }
-  if (activeGroup === group) saveButton.disabled = group.active === null;
 }
 
 type DropEdge = 'left' | 'right' | 'top' | 'bottom' | 'center';
@@ -310,9 +322,24 @@ function createGroup(): Group {
   editorElement.className = 'editor';
   root.append(tabsElement, editorElement);
   groupsElement.append(root);
-  const editor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(editorElement, { model: null, theme: 'app-theme', automaticLayout: true });
-  const group: Group = { root, tabsElement, editor, tabs: [], active: null };
+  const emptyModel: monaco.editor.ITextModel = monaco.editor.createModel('');
+  const editor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(editorElement, { model: emptyModel, readOnly: true, theme: 'app-theme', automaticLayout: true });
+  const group: Group = { root, tabsElement, editor, emptyModel, tabs: [], active: null };
   groups.push(group);
+  const commands: [string, string, () => void][] = [
+    ['open', 'File: Open Files', (): void => openFiles(false)],
+    ['preview', 'File: Open Preview', (): void => openFiles(true)],
+    ['split-right', 'View: Split Right', (): void => split('row')],
+    ['split-down', 'View: Split Down', (): void => split('column')],
+    ['close-group', 'View: Close Group', closeGroup],
+    ['export-state', 'Diagnostics: Export State', exportState],
+  ];
+  for (const [id, label, run] of commands) {
+    editor.addAction({ id: `app.${id}`, label, run: (): void => {
+      focusGroup(group);
+      run();
+    } });
+  }
   editor.onDidFocusEditorText((): void => focusGroup(group));
   root.addEventListener('pointerdown', (): void => focusGroup(group));
   tabsElement.addEventListener('dragover', (event: DragEvent): void => { if (dragged) event.preventDefault(); });
@@ -371,8 +398,15 @@ function addFile(group: Group, file: OpenedFile, preview: boolean): void {
 }
 
 createGroup();
-openButton.addEventListener('click', (): void => { openingPreview = false; fileInput.multiple = true; fileInput.click(); });
-previewButton.addEventListener('click', (): void => { openingPreview = true; fileInput.multiple = false; fileInput.click(); });
+element('command-search', HTMLInputElement).addEventListener('focus', (): void => {
+  activeGroup.editor.focus();
+  activeGroup.editor.trigger('toolbar', 'editor.action.quickCommand', null);
+});
+function openFiles(preview: boolean): void {
+  openingPreview = preview;
+  fileInput.multiple = !preview;
+  fileInput.click();
+}
 fileInput.addEventListener('change', (): void => {
   const files: FileList | null = fileInput.files;
   if (!files || files.length === 0) return;
@@ -384,25 +418,17 @@ fileInput.addEventListener('change', (): void => {
   }).catch((error: unknown): void => { status.textContent = `Could not open files: ${String(error)}`; });
   fileInput.value = '';
 });
-saveButton.addEventListener('click', (): void => {
-  const tab: FileTab | null = activeGroup.active;
-  if (!tab) return;
-  downloadFile(tab.name, tab.model.getValue());
-  status.textContent = `Downloaded ${tab.name}; the original file is unchanged.`;
-});
 function split(direction: 'row' | 'column'): void {
   splitGroup(activeGroup, direction, false);
 }
-element('split-right', HTMLButtonElement).addEventListener('click', (): void => split('row'));
-element('split-down', HTMLButtonElement).addEventListener('click', (): void => split('column'));
-element('close-group', HTMLButtonElement).addEventListener('click', (): void => {
+function closeGroup(): void {
   if (groups.length === 1) return;
   const group: Group = activeGroup;
   const destination: Group = groups.find((item: Group): boolean => item !== group) as Group;
   for (const tab of [...group.tabs]) moveTab(group, destination, tab, null);
   removeGroup(group);
   focusGroup(destination);
-});
+}
 function captureLayout(node: Element): LayoutState {
   const group: Group | undefined = groups.find((item: Group): boolean => item.root === node);
   if (group) {
@@ -426,7 +452,7 @@ function captureLayout(node: Element): LayoutState {
   return { d: row ? 'r' : 'c', p: percentage, c: [captureLayout(first), captureLayout(second)] };
 }
 
-element('export-state', HTMLButtonElement).addEventListener('click', (): void => {
+function exportState(): void {
   try {
     const root: Element | null = groupsElement.firstElementChild;
     if (!root) throw new Error('Missing layout');
@@ -436,7 +462,7 @@ element('export-state', HTMLButtonElement).addEventListener('click', (): void =>
   } catch (error: unknown) {
     status.textContent = `Could not export state: ${String(error)}`;
   }
-});
+}
 window.addEventListener('beforeunload', (event: BeforeUnloadEvent): void => {
   if (groups.some((group: Group): boolean => group.tabs.some(dirty))) event.preventDefault();
 });

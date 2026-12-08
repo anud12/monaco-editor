@@ -2,7 +2,7 @@
  * The editor and gutter background follow the application background variable,
  * including changes made after a file is already open and across split groups.
  */
-import { test, expect, type Page } from '../../fixtures';
+import { runCommand, test, expect, type Page } from '../../fixtures';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -19,7 +19,7 @@ test('changing the background updates open editors and the gutter', async ({ pag
   await page.goto('/');
   await page.locator('#file-input').setInputFiles({ name: 'one.txt', mimeType: 'text/plain', buffer: Buffer.from('content') });
   await expect(page.getByRole('tab', { name: 'one.txt' })).toBeVisible();
-  await page.getByRole('button', { name: 'Split right' }).click();
+  await runCommand(page, 'View: Split Right');
   await page.locator('#file-input').setInputFiles({ name: 'two.txt', mimeType: 'text/plain', buffer: Buffer.from('other') });
   await expect(page.getByRole('tab', { name: 'two.txt' })).toBeVisible();
   await page.evaluate((): void => { document.documentElement.style.setProperty('--background', '#304050'); });

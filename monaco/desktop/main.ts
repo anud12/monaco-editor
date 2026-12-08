@@ -1,10 +1,12 @@
-import { app, BrowserWindow, dialog, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, Menu, session, shell } from 'electron';
 import path from 'node:path';
 
 function createWindow(): void {
   const window: BrowserWindow = new BrowserWindow({
     width: 1280,
     height: 800,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#1e1e1e', symbolColor: '#dddddd', height: 40 },
     show: process.env.DESKTOP_TEST !== '1',
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -31,6 +33,7 @@ function createWindow(): void {
 }
 
 void app.whenReady().then((): void => {
+  Menu.setApplicationMenu(null);
   const testDownloadDir: string | undefined = process.env.DESKTOP_TEST === '1' ? process.env.TEST_DOWNLOAD_DIR : undefined;
   if (testDownloadDir) {
     session.defaultSession.on('will-download', (_event, item): void => {

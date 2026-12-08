@@ -2,7 +2,7 @@
  * Split dividers resize neighboring editor groups with pointer dragging or
  * keyboard arrows, without altering unrelated groups or losing their files.
  */
-import { test, expect, type Page, type Locator } from '../../fixtures';
+import { runCommand, test, expect, type Page, type Locator } from '../../fixtures';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -17,7 +17,7 @@ test.afterEach(async ({ page }: { page: Page }): Promise<void> => {
 
 test('resizes side-by-side groups by dragging and using the keyboard', async ({ page }: { page: Page }): Promise<void> => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Split right' }).click();
+  await runCommand(page, 'View: Split Right');
   const first: Locator = page.getByRole('region', { name: 'Editor group 1' });
   const divider: Locator = page.getByRole('separator', { name: 'Resize left and right groups' });
   const before = await first.boundingBox();
@@ -39,8 +39,8 @@ test('resizes side-by-side groups by dragging and using the keyboard', async ({ 
 
 test('resizes nested stacked groups without changing the outside group width', async ({ page }: { page: Page }): Promise<void> => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Split right' }).click();
-  await page.getByRole('button', { name: 'Split down' }).click();
+  await runCommand(page, 'View: Split Right');
+  await runCommand(page, 'View: Split Down');
   const outside: Locator = page.getByRole('region', { name: 'Editor group 1' });
   const top: Locator = page.getByRole('region', { name: 'Editor group 2' });
   const divider: Locator = page.getByRole('separator', { name: 'Resize top and bottom groups' });
@@ -59,11 +59,11 @@ test('resizes nested stacked groups without changing the outside group width', a
 test('resizes an outer divider after its left group is split vertically', async ({ page }: { page: Page }): Promise<void> => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Split right' }).click();
+  await runCommand(page, 'View: Split Right');
   const left: Locator = page.getByRole('region', { name: 'Editor group 1' });
   const right: Locator = page.getByRole('region', { name: 'Editor group 2' });
   await left.locator('.tabs').click();
-  await page.getByRole('button', { name: 'Split down' }).click();
+  await runCommand(page, 'View: Split Down');
   const bottom: Locator = page.getByRole('region', { name: 'Editor group 3' });
   const outer: Locator = page.getByRole('separator', { name: 'Resize left and right groups' });
   const before = await left.boundingBox();

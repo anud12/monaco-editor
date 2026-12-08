@@ -1,9 +1,8 @@
 /**
  * File tabs let users open multiple local files, switch between their independent
- * editor contents, download edits, and close tabs. Closing a modified file asks
- * for confirmation because downloading does not overwrite the original file.
+ * editor contents, and close tabs. Closing a modified file asks for confirmation.
  */
-import { test, expect, downloadFrom, type Page } from '../../fixtures';
+import { test, expect, type Page } from '../../fixtures';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -25,7 +24,6 @@ async function openFiles(page: Page): Promise<void> {
 
 test('opens files in independent tabs and switches between them', async ({ page }: { page: Page }): Promise<void> => {
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Download file' })).toBeDisabled();
   await openFiles(page);
   await expect(page.getByRole('tab', { name: 'second.json' })).toHaveAttribute('aria-selected', 'true');
   await page.getByRole('tab', { name: 'first.js' }).click();
@@ -34,20 +32,16 @@ test('opens files in independent tabs and switches between them', async ({ page 
   await page.getByRole('button', { name: 'Close first.js' }).click();
   await expect(page.getByRole('tab', { name: 'second.json' })).toHaveAttribute('aria-selected', 'true');
   await page.getByRole('button', { name: 'Close second.json' }).click();
-  await expect(page.getByText('Open a file to begin.')).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText('Open a file to begin.');
 });
 
-test('edits, downloads and protects unsaved changes', async ({ page }: { page: Page }): Promise<void> => {
+test('edits and protects unsaved changes', async ({ page }: { page: Page }): Promise<void> => {
   await page.goto('/');
   await openFiles(page);
   await page.getByRole('textbox', { name: 'Editor content' }).focus();
   await page.keyboard.press('End');
   await page.keyboard.type(' ');
   await expect(page.getByRole('tab', { name: /second.json.*•/ })).toBeVisible();
-  const download = await downloadFrom(page, async (): Promise<void> => { await page.getByRole('button', { name: 'Download file' }).click(); });
-  expect(download.name).toBe('second.json');
-  expect(download.contents).toContain('value');
-  await expect(page.getByRole('status')).toContainText('original file is unchanged');
   page.once('dialog', (dialog): void => { void dialog.dismiss(); });
   await page.getByRole('button', { name: 'Close second.json' }).click();
   await expect(page.getByRole('tab', { name: /second.json/ })).toBeVisible();

@@ -2,17 +2,16 @@
 * { box-sizing: border-box; }
 html, body { width: 100%; height: 100%; margin: 0; }
 body { display: flex; flex-direction: column; background: var(--background); color: var(--primary); font: 13px system-ui, sans-serif; }
-.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; background: var(--background); }
-.button-group { display: inline-flex; flex-wrap: wrap; }
-.button-group button { min-height: 34px; border-radius: 0; }
-.button-group button + button { margin-left: -1px; }
-.button-group button:first-child { border-radius: 3px 0 0 3px; }
-.button-group button:last-child { border-radius: 0 3px 3px 0; }
-.button-group button:only-child { border-radius: 3px; }
-.button-group button:hover, .button-group button:focus-visible { position: relative; z-index: 1; border-color: var(--secondary); }
+.toolbar { --search-margin: clamp(12px, calc((100vw - 120px) / 2), 100px); display: flex; align-items: center; position: relative; height: 40px; flex: 0 0 40px; padding: 6px var(--search-margin); background: var(--background); }
+.desktop .toolbar { -webkit-app-region: drag; padding-right: max(var(--search-margin), calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 8px)); }
+.command-search { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: 5px; -webkit-app-region: no-drag; }
+.command-search:focus-within, .command-search:hover { border-color: var(--secondary); }
+.command-search input { flex: 1; min-width: 0; color: var(--primary); background: transparent; border: 0; outline: 0; cursor: pointer; font: inherit; }
+.command-search input::placeholder { color: var(--primary); opacity: .8; }
+.command-search kbd { color: var(--primary); opacity: .7; font: inherit; }
 button { color: inherit; background: var(--background); border: 1px solid var(--border); border-radius: 3px; padding: 5px 10px; cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
-#status { color: var(--primary); opacity: .7; }
+#status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .groups, .split { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .groups { flex-direction: row; }
 .divider { flex: 0 0 6px; background: var(--border); touch-action: none; z-index: 1; }

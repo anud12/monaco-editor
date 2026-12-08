@@ -7,18 +7,10 @@
   </head>
   <body>
     <header class="toolbar">
-      <div class="button-group" role="group" aria-label="File actions">
-        <button id="open" type="button">Open files</button>
-        <button id="preview" type="button">Open preview</button>
-        <button id="save" type="button" disabled>Download file</button>
-      </div>
-      <div class="button-group" role="group" aria-label="Layout actions">
-        <button id="split-right" type="button">Split right</button>
-        <button id="split-down" type="button">Split down</button>
-        <button id="close-group" type="button">Close group</button>
-      </div>
-      <div class="button-group" role="group" aria-label="Diagnostics">
-        <button id="export-state" type="button">Export state</button>
+      <div class="command-search">
+        <span aria-hidden="true">⌕</span>
+        <input id="command-search" type="search" aria-label="Search commands" placeholder="Search commands" title="Search commands (F1)" readonly />
+        <kbd aria-hidden="true">F1</kbd>
       </div>
       <span id="status" role="status">Open a file to begin.</span>
       <input id="file-input" type="file" multiple hidden />

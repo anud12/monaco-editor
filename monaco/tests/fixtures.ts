@@ -7,6 +7,22 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 const downloadDirs: WeakMap<Page, string> = new WeakMap();
 const applications: WeakMap<Page, ElectronApplication> = new WeakMap();
 
+export async function desktopMenuIsRemoved(page: Page): Promise<boolean> {
+  const application: ElectronApplication | undefined = applications.get(page);
+  if (!application) throw new Error('Desktop application unavailable');
+  return application.evaluate(({ Menu, BrowserWindow }): boolean =>
+    Menu.getApplicationMenu() === null && !(BrowserWindow.getAllWindows()[0]?.isMenuBarVisible() ?? true));
+}
+
+export async function runCommand(page: Page, query: string): Promise<void> {
+  await page.getByRole('searchbox', { name: 'Search commands' }).click();
+  const input = page.locator('.quick-input-widget:visible input');
+  await expect(input).toBeVisible();
+  await input.fill(`>${query}`);
+  await expect(page.locator('.quick-input-widget:visible .quick-input-list')).toContainText(query);
+  await input.press('Enter');
+}
+
 export async function attemptClose(page: Page, discard: boolean): Promise<void> {
   const application: ElectronApplication | undefined = applications.get(page);
   if (application) {

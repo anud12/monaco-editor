@@ -17,6 +17,6 @@ test.afterEach(async ({ page }: { page: Page }): Promise<void> => {
 
 test('does not expose Node.js process to the editor', async ({ page }: { page: Page }): Promise<void> => {
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Open files' })).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: 'Search commands' })).toBeVisible();
   expect(await page.evaluate((): string => typeof (globalThis as { process?: unknown }).process)).toBe('undefined');
 });
