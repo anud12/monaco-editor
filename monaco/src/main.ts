@@ -60,6 +60,7 @@ interface FileTab {
 interface Group {
   root: HTMLDivElement;
   tabsElement: HTMLDivElement;
+  editorElement: HTMLDivElement;
   editor: monaco.editor.IStandaloneCodeEditor;
   emptyModel: monaco.editor.ITextModel;
   tabs: FileTab[];
@@ -324,7 +325,7 @@ function createGroup(): Group {
   groupsElement.append(root);
   const emptyModel: monaco.editor.ITextModel = monaco.editor.createModel('');
   const editor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(editorElement, { model: emptyModel, readOnly: true, theme: 'app-theme', automaticLayout: true });
-  const group: Group = { root, tabsElement, editor, emptyModel, tabs: [], active: null };
+  const group: Group = { root, tabsElement, editorElement, editor, emptyModel, tabs: [], active: null };
   groups.push(group);
   const commands: [string, string, () => void][] = [
     ['open', 'File: Open Files', (): void => openFiles(false)],
@@ -391,13 +392,43 @@ function addFile(group: Group, file: OpenedFile, preview: boolean): void {
   model.onDidChangeContent((): void => {
     if (dirty(tab)) tab.preview = false;
     const owner: Group | undefined = groups.find((item: Group): boolean => item.tabs.includes(tab));
-    if (owner) renderTabs(owner);
+    if (owner) {
+      renderTabs(owner);
+    }
   });
   group.tabs.push(tab);
   activate(group, tab);
 }
 
 createGroup();
+const newMenu: HTMLElement = element('new-menu', HTMLElement);
+const newMenuButton: HTMLButtonElement = element('new-menu-button', HTMLButtonElement);
+function closeNewMenu(): void {
+  newMenu.hidden = true;
+  newMenuButton.setAttribute('aria-expanded', 'false');
+}
+function newFile(): void {
+  closeNewMenu();
+  const base: string = 'Untitled';
+  let name: string = base;
+  let suffix: number = 1;
+  while (groups.some((group: Group): boolean => group.tabs.some((tab: FileTab): boolean => tab.name === name))) name = `${base} ${++suffix}`;
+  addFile(activeGroup, { name, content: '' }, false);
+
+}
+element('new-file', HTMLButtonElement).addEventListener('click', (): void => newFile());
+element('new-text', HTMLButtonElement).addEventListener('click', (): void => newFile());
+element('open-file', HTMLButtonElement).addEventListener('click', (): void => openFiles(false));
+newMenuButton.addEventListener('click', (): void => {
+  newMenu.hidden = !newMenu.hidden;
+  newMenuButton.setAttribute('aria-expanded', String(!newMenu.hidden));
+});
+document.addEventListener('click', (event: MouseEvent): void => {
+  if (event.target instanceof Node && !newMenu.contains(event.target) && !newMenuButton.contains(event.target)) closeNewMenu();
+});
+document.addEventListener('keydown', (event: KeyboardEvent): void => {
+  if (event.key === 'Escape' && !newMenu.hidden) { closeNewMenu(); newMenuButton.focus(); }
+});
 element('command-search', HTMLInputElement).addEventListener('focus', (): void => {
   activeGroup.editor.focus();
   activeGroup.editor.trigger('toolbar', 'editor.action.quickCommand', null);

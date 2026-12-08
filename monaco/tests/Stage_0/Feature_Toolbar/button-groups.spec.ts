@@ -21,10 +21,11 @@ test('opens the command palette from a responsive search field', async ({ page }
   const toolbar = page.locator('.toolbar');
   const search = page.getByRole('searchbox', { name: 'Search commands' });
   await expect(search).toBeVisible();
-  await expect(toolbar.getByRole('button')).toHaveCount(0);
+  await expect(toolbar.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+  await expect(toolbar.getByRole('button', { name: 'Open' })).toBeVisible();
   const overflow: boolean = await toolbar.evaluate((node: HTMLElement): boolean => node.scrollWidth > node.clientWidth);
   expect(overflow).toBe(false);
-  await page.keyboard.press('Tab');
+  await search.focus();
   const input = page.locator('.quick-input-widget:visible input');
   await expect(input).toBeVisible();
   await input.fill('>View: Split Right');
@@ -39,7 +40,9 @@ test('fills the available top bar and leaves space for window controls', async (
   const search = page.locator('.command-search');
   const box = await search.boundingBox();
   if (!box) throw new Error('Search field not visible');
-  expect(box.x).toBeCloseTo(100, 0);
+  const openBox = await page.getByRole('button', { name: 'Open' }).boundingBox();
+  if (!openBox) throw new Error('Open button not visible');
+  expect(box.x).toBeGreaterThan(openBox.x + openBox.width - 1);
   const viewportWidth: number = await page.evaluate((): number => window.innerWidth);
   if (process.env.TEST_MODE === 'desktop') {
     const overlay = await page.evaluate((): { visible: boolean; x: number; width: number } => {

@@ -7,6 +7,16 @@
   </head>
   <body>
     <header class="toolbar">
+      <div class="toolbar-actions">
+        <button id="new-file" type="button">New</button>
+        <div class="new-menu-container">
+          <button id="new-menu-button" type="button" aria-label="New options" aria-expanded="false" aria-controls="new-menu">▾</button>
+          <div id="new-menu" class="new-menu" hidden>
+            <button id="new-text" type="button">Text file</button>
+          </div>
+        </div>
+        <button id="open-file" type="button">Open</button>
+      </div>
       <div class="command-search">
         <span aria-hidden="true">⌕</span>
         <input id="command-search" type="search" aria-label="Search commands" placeholder="Search commands" title="Search commands (F1)" readonly />
