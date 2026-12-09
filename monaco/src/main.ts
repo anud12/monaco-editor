@@ -685,19 +685,20 @@ function createPiTab(group: Group, name: string): PiTab {
     const current: string = outputModel.getValue();
     if (tail === null || !current.endsWith(tail)) return current;
     const prefix: string = current.slice(0, -tail.length);
-    return prefix.endsWith('\n') ? prefix.slice(0, -1) : prefix;
+    return prefix.endsWith('\n\n') ? prefix.slice(0, -2) : prefix.endsWith('\n') ? prefix.slice(0, -1) : prefix;
   };
   const decorations = outputEditor.createDecorationsCollection();
   const renderOutput = (committed: string): void => {
-    outputModel.setValue([committed, tail].filter((part): part is string => part !== null && part !== '').join('\n'));
+    outputModel.setValue([committed, tail].filter((part): part is string => part !== null && part !== '').join('\n\n'));
     const items: monaco.editor.IModelDeltaDecoration[] = [];
-    let inTool = false;
-    for (let line = 1; line <= outputModel.getLineCount(); line++) {
-      const text = outputModel.getLineContent(line);
-      if (text.startsWith('▶ ')) inTool = true;
-      else if (/^(You:|Pi:|Thinking:|Note:|Error:)/.test(text)) inTool = false;
-      const className = text.startsWith('Thinking:') ? 'pi-thinking-line' : inTool ? 'pi-tool-line' : '';
-      if (className) items.push({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className } });
+    const kinds = tab.conversation.lineKinds(committed ? committed.split('\n') : []);
+    if (tail) {
+      if (committed) kinds.push('reply');
+      kinds.push(...tail.split('\n').map(() => 'reply' as const));
+    }
+    for (let line = 1; line <= kinds.length; line++) {
+      const className = `pi-${kinds[line - 1]}-line`;
+      items.push({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className } });
     }
     decorations.set(items);
   };
@@ -755,7 +756,7 @@ function createPiTab(group: Group, name: string): PiTab {
     tab.conversation = freshConversation();
     tab.conversation.showThinking = showThinking.checked;
     if (bridge && id) tab.conversation.bind(bridge, id);
-    for (const line of lines) tab.conversation.note(line);
+    tab.conversation.setBlocks(lines);
     tab.conversation.markReady();
   };
   const dialogs: PiExtensionRequest[] = [];

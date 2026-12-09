@@ -14,6 +14,10 @@ Send starts a run; Stop requests an abort and waits for idle. During a run, Stee
 
 Built-in TUI slash commands such as `/settings` and `/help` are not supported by RPC mode; they do not open the terminal UI in pi-gui.
 
+### Transcript blocks
+
+The transcript groups notes, user prompts, thinking, tools and replies into explicit blocks. Non-note blocks have blank separators; explicit `pi-*-line` classes style each kind. Show thinking re-renders captured thinking when toggled. Thinking is capped at 1 KB per message, tool results at 2 KB, and tool arguments at 120 characters.
+
 ## Stage 3
 
 Extension select, confirm, input and editor requests appear in a queued in-tab dialog with Cancel; closing the tab cancels pending requests. Tool blocks show name, arguments (up to 120 characters), status and up to 2 KB of result. Bash updates are associated heuristically with the most recently started running bash tool. Show thinking is off by default; enabling it displays up to 1 KB per message. Export saves session history as Markdown; in desktop tests only, `DESKTOP_TEST=1` and `PI_FAKE_EXPORT_FILE` bypass the save dialog and write to that path. Image attachments are unsupported; image content is represented by `[image]`.

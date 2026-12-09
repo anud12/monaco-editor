@@ -60,6 +60,9 @@ button:disabled { opacity: .5; cursor: default; }
 .pi-dialog-panel input, .pi-dialog-panel textarea { color: var(--primary); background: var(--background); border: 1px solid var(--border); padding: 4px; }
 .pi-tool-line { color: var(--secondary); }
 .pi-thinking-line { color: var(--primary); font-style: italic; }
+.pi-user-line { color: var(--secondary); font-weight: bold; }
+.pi-reply-line { color: var(--primary); }
+.pi-note-line { color: var(--primary); opacity: .7; }
 .pi-session-name { opacity: .85; }
 .pi-stats, .pi-queue { white-space: nowrap; opacity: .85; }
 .pi-error:not(:empty) { padding: 4px 6px; color: var(--primary); }

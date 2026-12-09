@@ -1,0 +1,44 @@
+// Pi transcripts group thinking, tools, replies and rebuilt history into separated blocks.
+import { test, expect, setFolderPick, type Page } from '../../fixtures';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+import { sendAndWait, transcript } from './transcript-helpers';
+
+test.skip(process.env.TEST_MODE !== 'desktop', 'Pi sessions require desktop mode.');
+test.beforeAll(async () => { const dir = await mkdtemp(path.join(os.tmpdir(), 'pi-block-sessions-')); process.env.PI_COMMAND = path.resolve('tests/pi-fake.cjs'); process.env.PI_SESSION_DIR = dir; process.env.PI_FAKE_SESSION_DIR = dir; });
+test.afterEach(async ({ page }) => { const coverage: unknown = await page.evaluate((): unknown => (window as Window & { __coverage__?: unknown }).__coverage__); if (coverage) { await mkdir('.nyc_output', { recursive: true }); await writeFile(path.join('.nyc_output', `${randomUUID()}.json`), JSON.stringify(coverage)); } });
+async function start(page: Page): Promise<void> { await page.goto('/'); await page.locator('#new-pi').click(); await setFolderPick(page, os.tmpdir()); await page.locator('.pi-folder').click(); await expect(page.locator('.pi-status')).toContainText('ready'); }
+
+test('orders separated thinking, tool and reply blocks and updates tools in place', async ({ page }) => {
+  await start(page); await page.getByLabel('Show thinking').check();
+  await sendAndWait(page, 'THINK: blocks'); await sendAndWait(page, 'TOOLS: blocks'); await sendAndWait(page, 'final blocks');
+  const out = await transcript(page);
+  expect(out).toMatch(/\n\nThinking: private thinking/);
+  expect(out).not.toContain('T'.repeat(1100));
+  expect(out).toMatch(/\n\n▶ bash [^\n]*\ndone\nresult R+/);
+  expect(out).toMatch(/\n\n▶ fake [^\n]*\nerror\nresult R+/);
+  expect(out).not.toContain('R'.repeat(2500));
+  expect(out).toMatch(/\n\nPi: Echo: final blocks/);
+  expect(out.indexOf('Thinking:')).toBeLessThan(out.indexOf('▶ bash'));
+  expect(out.indexOf('▶ bash')).toBeLessThan(out.indexOf('▶ fake'));
+  expect(out.indexOf('▶ fake')).toBeLessThan(out.indexOf('Pi: Echo: final blocks'));
+  expect(out.match(/▶ bash/g)).toHaveLength(1); expect(out.match(/▶ fake/g)).toHaveLength(1);
+});
+
+test('captures hidden thinking and rerenders it on toggle', async ({ page }) => {
+  await start(page); await sendAndWait(page, 'THINK: hidden');
+  expect(await transcript(page)).not.toContain('Thinking:');
+  await page.getByLabel('Show thinking').check(); expect(await transcript(page)).toContain('Thinking: private thinking');
+  await page.getByLabel('Show thinking').uncheck(); expect(await transcript(page)).not.toContain('Thinking:');
+});
+
+test('resume rebuilds history with user and reply lines', async ({ page }) => {
+  await start(page); await page.getByRole('button', { name: 'Resume…' }).click(); await page.getByRole('button', { name: /Named fixture/ }).click();
+  await expect(page.locator('.pi-output')).toContainText('Fixture answer');
+  const out = await transcript(page);
+  expect(out).toContain('You: Fixture first question\n\nPi: Fixture answer\n\nYou: Fixture second question');
+  await sendAndWait(page, 'after resume');
+  expect(await transcript(page)).toContain('You: Fixture second question\nSession: Named fixture\n\nYou: after resume\n\nPi: Echo: after resume');
+});

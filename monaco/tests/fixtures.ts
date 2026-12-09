@@ -15,6 +15,12 @@ export async function setFolderPick(page: Page, directory: string | null): Promi
   }, directory ?? '');
 }
 
+export async function readDesktopClipboard(page: Page): Promise<string> {
+  const application = applications.get(page);
+  if (!application) throw new Error('Desktop application unavailable');
+  return application.evaluate(({ clipboard }): string => clipboard.readText());
+}
+
 export async function desktopMenuIsRemoved(page: Page): Promise<boolean> {
   const application: ElectronApplication | undefined = applications.get(page);
   if (!application) throw new Error('Desktop application unavailable');

@@ -37,6 +37,9 @@ export const PI_STATUS_TEXT: Record<PiStatus, string> = {
   error: 'The last Pi operation failed. See the output above.',
 };
 
+export type TranscriptBlockKind = 'note' | 'user' | 'thinking' | 'tool' | 'reply';
+export interface TranscriptBlock { kind: TranscriptBlockKind; id?: string; lines: string[]; }
+
 interface StreamBlock {
   kind: 'text' | 'thinking';
   index: number;
@@ -59,10 +62,15 @@ export class PiConversation {
 
   private unsubscribe: (() => void) | null = null;
   private sessionId: string | null = null;
-  private lines: string[] = [];
-  private updates = new Map<string, number>();
-  showThinking = false;
-  private tools = new Map<string, { name: string; args: string; status: string; result: string }>();
+  private blocks: TranscriptBlock[] = [];
+  private blockIndexes = new Map<string, number>();
+  private thinkingVisible = false;
+  get showThinking(): boolean { return this.thinkingVisible; }
+  set showThinking(value: boolean) {
+    if (this.thinkingVisible === value) return;
+    this.thinkingVisible = value;
+    this.refresh();
+  }
   private thinkingSize = 0;
   private streams = new Map<string, StreamBlock>();
 
@@ -80,12 +88,12 @@ export class PiConversation {
    */
   begin(directory: string, fresh: boolean): void {
     if (fresh) {
-      this.lines = [];
+      this.blocks = [];
       this.streams.clear();
-      this.updates.clear();
-      this.tools.clear();
+      this.blockIndexes.clear();
       this.thinkingSize = 0;
       this.setTail(null);
+      this.refresh();
       this.note(`New pi-gui session for ${directory}.`);
       this.note('The previous conversation was cleared; this tab now talks to a new Pi process.');
     } else {
@@ -111,7 +119,7 @@ export class PiConversation {
 
   /** Echo a submitted prompt so it can never be silently lost. */
   noteUserPrompt(prompt: string): void {
-    this.note(`You: ${prompt}`);
+    this.addBlock('user', `You: ${prompt}`);
   }
 
   /** Subscribe to events for the given session, replacing any previous binding. */
@@ -130,10 +138,42 @@ export class PiConversation {
     this.sessionId = null;
   }
 
-  note(line: string): void {
-    this.lines.push(line);
-    this.appendLines([line]);
+  private flattened(): { lines: string[]; kinds: TranscriptBlockKind[] } {
+    const lines: string[] = [];
+    const kinds: TranscriptBlockKind[] = [];
+    for (const block of this.blocks) {
+      if (block.kind === 'thinking' && !this.showThinking) continue;
+      if (lines.length && block.kind !== 'note') { lines.push(''); kinds.push(block.kind); }
+      for (const line of block.lines) { lines.push(line); kinds.push(block.kind); }
+    }
+    return { lines, kinds };
   }
+
+  renderLines(): string[] { return this.flattened().lines; }
+  lineKinds(lines: string[]): TranscriptBlockKind[] { return this.flattened().kinds.slice(0, lines.length); }
+
+  setBlocks(lines: string[]): void {
+    this.blocks = lines.map((line): TranscriptBlock => ({
+      kind: line.startsWith('You: ') ? 'user' : line.startsWith('Pi: ') ? 'reply' : 'note',
+      lines: line.split('\n'),
+    }));
+    this.blockIndexes.clear();
+    this.streams.clear();
+    this.thinkingSize = 0;
+    this.setTail(null);
+    this.refresh();
+  }
+
+  private refresh(): void { this.replaceLines?.(this.renderLines()); }
+
+  private addBlock(kind: TranscriptBlockKind, text: string): void {
+    const before = this.renderLines().length;
+    this.blocks.push({ kind, lines: text.split('\n') });
+    const rendered = this.renderLines();
+    if (rendered.length > before) this.appendLines(rendered.slice(before));
+  }
+
+  note(line: string): void { this.addBlock('note', line); }
 
   markStopping(): void {
     this.aborting = true; this.status = 'stopping'; this.setStatus(PI_STATUS_TEXT.stopping);
@@ -145,19 +185,19 @@ export class PiConversation {
     else this.markReady();
   }
 
-  private updateLine(key: string, line: string): void {
-    const index = this.updates.get(key);
-    if (index === undefined) { this.updates.set(key, this.lines.length); this.note(line); }
-    else { this.lines[index] = line; this.replaceLines?.(this.lines); }
-  }
-
   private tool(id: string, name: string, args?: string, status?: string, result?: string): void {
-    const block = this.tools.get(id) ?? { name, args: '', status: 'running', result: '' };
-    if (args !== undefined) block.args = args.slice(0, 120);
-    if (status !== undefined) block.status = status;
-    if (result !== undefined) block.result = result.slice(0, 2048);
-    this.tools.set(id, block);
-    this.updateLine(`tool:${id}`, `▶ ${block.name}${block.args ? ` ${block.args}` : ''}\n${block.status}${block.result ? `\n${block.result}` : ''}`);
+    const key = `tool:${id}`;
+    let index = this.blockIndexes.get(key);
+    if (index === undefined) {
+      index = this.blocks.length;
+      this.blockIndexes.set(key, index);
+      this.blocks.push({ kind: 'tool', id: key, lines: [`▶ ${name}`, 'running'] });
+    }
+    const block = this.blocks[index];
+    const header = args === undefined ? block.lines[0] : `▶ ${name}${args ? ` ${args.slice(0, 120)}` : ''}`;
+    const output = result === undefined ? block.lines.slice(2) : result.slice(0, 2048).split('\n');
+    block.lines = [header, status ?? block.lines[1], ...output];
+    this.refresh();
   }
 
   private fail(): void {
@@ -176,9 +216,10 @@ export class PiConversation {
       case 'compaction-end': this.note(`Compaction ${event.aborted ? 'aborted' : event.errorMessage ? 'failed' : 'finished'}: ${event.reason}${event.summary ? ` � ${event.summary}` : ''}${event.tokensBefore !== undefined ? ` � ${event.tokensBefore} tokens before` : ''}${event.estimatedTokensAfter !== undefined ? ` � ${event.estimatedTokensAfter} tokens after` : ''}${event.errorMessage ? ` � ${event.errorMessage}` : ''}${event.willRetry ? ' � will retry' : ''}`); break;
       case 'tool-update': this.tool(event.toolCallId, event.toolName, undefined, undefined, event.partialResult); break;
       case 'bash-update': {
-        const active = [...this.tools.entries()].reverse().find(([, block]) => block.name === 'bash' && block.status === 'running');
-        const id = active?.[0] ?? event.id;
-        const previous = this.tools.get(id)?.result ?? '';
+        const active = [...this.blocks].reverse().find((block) => block.kind === 'tool' && block.lines[0].startsWith('▶ bash') && block.lines[1] === 'running');
+        const id = active?.id?.slice(5) ?? event.id;
+        const index = this.blockIndexes.get(`tool:${id}`);
+        const previous = index === undefined ? '' : this.blocks[index].lines.slice(2).join('\n');
         this.tool(id, 'bash', undefined, undefined, (previous + event.delta).slice(-2048)); break;
       }
       case 'thinking-level-changed': this.note(`Thinking level: ${event.level}`); break;
@@ -214,10 +255,10 @@ export class PiConversation {
         break;
       case 'assistant-delta': {
         if (event.kind === 'thinking') {
-          if (this.showThinking && this.thinkingSize < 1024) {
+          if (this.thinkingSize < 1024) {
             const text = event.delta.slice(0, 1024 - this.thinkingSize);
             this.thinkingSize += text.length;
-            if (text) this.note(`Thinking: ${text}`);
+            if (text) this.addBlock('thinking', `Thinking: ${text}`);
           }
           break;
         }
@@ -246,7 +287,7 @@ export class PiConversation {
           this.thinkingSize = 0;
           this.setTail(null);
           const text: string = event.text || streamed || '';
-          if (text) this.note(`Pi: ${text}`);
+          if (text) this.addBlock('reply', `Pi: ${text}`);
         } else if (event.text) {
           this.note(`${event.role}: ${event.text}`);
         }
