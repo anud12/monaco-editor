@@ -10,6 +10,10 @@ Run `npm test` to execute the same feature suite in headless browser mode and hi
 
 The desktop-only pi-gui tab runs a Pi RPC session in a selected native-dialog folder. Sessions use `--mode rpc --no-session`: conversations are in memory per tab, are not restored on restart, and do not write session files. Assistant text streams into the transcript as it arrives, then the final message replaces the streamed text; thinking is not displayed. Interactive extension dialogs are unsupported: they are cancelled and shown as transcript notes.
 
-`PI_COMMAND` overrides the executable for testing. The deterministic `tests/pi-fake.cjs` accepts REJECT:, CRASH:, HANG:, SLOW:, and UI: prompt prefixes.
+Send starts a run; Stop requests an abort and waits for idle. During a run, Steer queues a message for the next turn, while Follow-up queues one for after the agent finishes its current work. The queue indicator shows pending counts and Clear queue discards pending messages. Model and thinking selectors configure the session; token, cost, and context statistics refresh after each settled run, with unavailable values shown as –. Retry, compaction, and bounded tool and bash progress appear in the transcript.
 
-Real-harness discovery and launch are covered by this manual smoke test, not the credential-free automated suite: open a pi-gui tab, pick a repository, submit a prompt and observe the response. Open a second tab and check independent conversations, change a tab directory, and close a tab during a run.
+Built-in TUI slash commands such as `/settings` and `/help` are not supported by RPC mode; they do not open the terminal UI in pi-gui. Stage 2–3 capabilities such as session history, interactive extension dialogs, and rich tool interaction remain unsupported.
+
+`PI_COMMAND` overrides the executable for testing. The deterministic `tests/pi-fake.cjs` accepts REJECT:, CRASH:, HANG:, SLOW:, UI:, RETRY:, COMPACT:, TOOLS:, and BASH: prompt prefixes.
+
+Real-harness discovery and launch are covered by this manual smoke test, not the credential-free automated suite: open a pi-gui tab, pick a repository, submit a prompt and observe the response; check model and thinking selection, statistics, and Stop, Steer, Follow-up, and Clear queue during a longer run. Open a second tab and check independent conversations, change a tab directory, and close a tab during a run.

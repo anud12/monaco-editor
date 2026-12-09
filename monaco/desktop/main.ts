@@ -3,7 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { PiEvent } from '../src/pi-protocol.js';
+import type { PiEvent, ThinkingLevel } from '../src/pi-protocol.js';
 
 interface PiSession {
   id: string;
@@ -12,7 +12,9 @@ interface PiSession {
   cwd: string;
   buffer: string;
   stderr: string;
-  pendingPrompt: { id: string; prompt: string } | null;
+  requests: Map<string, { kind: string; prompt?: string; resolve?: (result: RpcResult) => void; timer?: ReturnType<typeof setTimeout>; generation: number }>;
+  generation: number;
+  bashOutput: string;
   /** True while a run is active (prompt accepted through agent_settled). */
   busy: boolean;
   writeQueue: string[];
@@ -22,6 +24,8 @@ interface PiSession {
   nextRequest: number;
 }
 
+type RpcResult = { ok: true; data: unknown } | { ok: false; error: string };
+const levels: readonly string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const piSessions = new Map<string, PiSession>();
 let nextPiId = 0;
 
@@ -101,20 +105,21 @@ function handlePiRecord(session: PiSession, record: Record<string, unknown>, sen
   const type: unknown = record['type'];
   if (type === 'response') {
     const id: unknown = record['id'];
-    if (typeof id === 'string' && session.pendingPrompt !== null && id === session.pendingPrompt.id) {
-      const prompt: string = session.pendingPrompt.prompt;
-      session.pendingPrompt = null;
-      if (record['success'] === true) {
-        const data: unknown = record['data'];
-        const disposition: string = isRecord(data) && typeof data['disposition'] === 'string' ? data['disposition'] : 'started';
-        if (disposition === 'started' || disposition === 'queued') session.busy = true;
-        else session.busy = false;
-        sendEvent({ type: 'prompt-accepted', prompt, disposition: disposition === 'queued' ? 'queued' : disposition === 'handled' ? 'handled' : 'started' });
-      } else {
-        session.busy = false;
-        const error: unknown = record['error'];
-        sendEvent({ type: 'prompt-rejected', prompt, error: typeof error === 'string' && error.length > 0 ? error : 'Pi rejected the command without a reason.' });
+    const pending = typeof id === 'string' ? session.requests.get(id) : undefined;
+    if (pending && typeof id === 'string') {
+      session.requests.delete(id);
+      if (pending.timer) clearTimeout(pending.timer);
+      const success = record['success'] === true;
+      const error = typeof record['error'] === 'string' && record['error'].length > 0 ? record['error'] : 'Pi rejected the command without a reason.';
+      const data = record['data'];
+      if (success && (pending.kind === 'prompt' || pending.kind === 'steer' || pending.kind === 'follow_up')) {
+        const disposition = isRecord(data) && typeof data['disposition'] === 'string' ? data['disposition'] : 'started';
+        if ((disposition === 'started' || disposition === 'queued') && pending.generation === session.generation) session.busy = true;
+        if (pending.kind === 'prompt') sendEvent({ type: 'prompt-accepted', prompt: pending.prompt ?? '', disposition: disposition === 'queued' ? 'queued' : disposition === 'handled' ? 'handled' : 'started' });
+      } else if (!success && pending.kind === 'prompt') {
+        sendEvent({ type: 'prompt-rejected', prompt: pending.prompt ?? '', error });
       }
+      pending.resolve?.(success ? { ok: true, data } : { ok: false, error });
       return;
     }
     if (record['success'] === false && record['command'] === 'parse') {
@@ -143,6 +148,34 @@ function handlePiRecord(session: PiSession, record: Record<string, unknown>, sen
     return;
   }
   switch (type) {
+    case 'queue_update':
+      if (Array.isArray(record['steering']) && Array.isArray(record['followUp'])) sendEvent({ type: 'queue-update', steering: record['steering'].filter((v: unknown): v is string => typeof v === 'string'), followUp: record['followUp'].filter((v: unknown): v is string => typeof v === 'string') });
+      return;
+    case 'turn_start': sendEvent({ type: 'turn-start' }); return;
+    case 'turn_end': sendEvent({ type: 'turn-end' }); return;
+    case 'tool_execution_update': {
+      if (typeof record['toolCallId'] !== 'string' || typeof record['toolName'] !== 'string') return;
+      const partial = record['partialResult'];
+      sendEvent({ type: 'tool-update', toolCallId: record['toolCallId'], toolName: record['toolName'], partialResult: isRecord(partial) ? extractMessageText(partial['content']).slice(0, 200) : '' }); return;
+    }
+    case 'auto_retry_start':
+      sendEvent({ type: 'retry-start', attempt: typeof record['attempt'] === 'number' ? record['attempt'] : 0, maxAttempts: typeof record['maxAttempts'] === 'number' ? record['maxAttempts'] : 0, delayMs: typeof record['delayMs'] === 'number' ? record['delayMs'] : 0, errorMessage: typeof record['errorMessage'] === 'string' ? record['errorMessage'] : '' }); return;
+    case 'auto_retry_end':
+      sendEvent({ type: 'retry-end', success: record['success'] === true, attempt: typeof record['attempt'] === 'number' ? record['attempt'] : 0, ...(typeof record['finalError'] === 'string' ? { finalError: record['finalError'] } : {}) }); return;
+    case 'compaction_start': sendEvent({ type: 'compaction-start', reason: typeof record['reason'] === 'string' ? record['reason'] : '' }); return;
+    case 'compaction_end': {
+      const result = isRecord(record['result']) ? record['result'] : {};
+      sendEvent({ type: 'compaction-end', reason: typeof record['reason'] === 'string' ? record['reason'] : '', aborted: record['aborted'] === true, willRetry: record['willRetry'] === true, ...(typeof result['summary'] === 'string' ? { summary: result['summary'] } : {}), ...(typeof result['tokensBefore'] === 'number' ? { tokensBefore: result['tokensBefore'] } : {}), ...(typeof result['estimatedTokensAfter'] === 'number' ? { estimatedTokensAfter: result['estimatedTokensAfter'] } : {}), ...(typeof record['errorMessage'] === 'string' ? { errorMessage: record['errorMessage'] } : {}) }); return;
+    }
+    case 'bash_execution_update':
+      if (typeof record['id'] === 'string' && typeof record['delta'] === 'string') {
+        session.bashOutput = (session.bashOutput + record['delta']).slice(-200);
+        sendEvent({ type: 'bash-update', id: record['id'], delta: record['delta'].slice(-200) });
+      }
+      return;
+    case 'thinking_level_changed':
+      if (typeof record['level'] === 'string' && levels.includes(record['level'])) sendEvent({ type: 'thinking-level-changed', level: record['level'] as ThinkingLevel }); return;
+    case 'session_info_changed': sendEvent({ type: 'session-info-changed', ...(typeof record['name'] === 'string' ? { name: record['name'] } : {}) }); return;
     case 'message_update': {
       const update: unknown = record['assistantMessageEvent'];
       if (!isRecord(update)) return;
@@ -185,6 +218,7 @@ function handlePiRecord(session: PiSession, record: Record<string, unknown>, sen
       return;
     case 'agent_settled':
       session.busy = false;
+      session.generation++;
       sendEvent({ type: 'agent-settled', aborted: record['aborted'] === true });
       return;
     case 'extension_error': {
@@ -193,8 +227,6 @@ function handlePiRecord(session: PiSession, record: Record<string, unknown>, sen
       return;
     }
     default:
-      // Other events (turn, queue, compaction, retry, bash updates) are intentionally not
-      // surfaced; they would add noise without affecting the conversation display.
       return;
   }
 }
@@ -251,6 +283,7 @@ function awaitPiStartup(child: ChildProcessWithoutNullStreams, getStderr: () => 
 function closePiSession(session: PiSession): void {
   if (session.closing) return;
   session.closing = true;
+  failRequests(session, 'The Pi session is shutting down.');
   try {
     session.process.stdin.end(); // request orderly shutdown per the Pi RPC docs
   } catch { /* stdin may already be closed */ }
@@ -280,7 +313,7 @@ ipcMain.handle('pi:launch', (event: Electron.IpcMainInvokeEvent, directory: unkn
   }
   const id: string = `pi-${++nextPiId}`;
   const session: PiSession = {
-    id, window, process: child, cwd, buffer: '', stderr: '', pendingPrompt: null,
+    id, window, process: child, cwd, buffer: '', stderr: '', requests: new Map(), generation: 0, bashOutput: '',
     busy: false, writeQueue: [], writeBlocked: false, closing: false, terminalSent: false, nextRequest: 0,
   };
   let stderrTail: string = '';
@@ -292,6 +325,7 @@ ipcMain.handle('pi:launch', (event: Electron.IpcMainInvokeEvent, directory: unkn
     stderrTail = `${stderrTail}${chunk.toString('utf8')}`.slice(-4096);
   });
   child.on('exit', (code: number | null, signal: string | null): void => {
+    failRequests(session, 'The Pi session exited.');
     const wasRegistered: boolean = piSessions.delete(session.id);
     publishPiSessionCount();
     if (wasRegistered && !session.closing && !session.terminalSent) {
@@ -323,12 +357,52 @@ ipcMain.handle('pi:send', (event: Electron.IpcMainInvokeEvent, id: unknown, prom
   if (!session || session.window.webContents !== event.sender) return { ok: false, error: 'No active Pi session for this tab.' };
   if (session.closing) return { ok: false, error: 'The Pi session is shutting down.' };
   if (typeof prompt !== 'string' || prompt.trim().length === 0) return { ok: false, error: 'The prompt is empty.' };
-  if (session.busy) return { ok: false, error: 'Pi is still working on the previous prompt; sending is disabled until it finishes.' };
+  if (session.busy || [...session.requests.values()].some((request) => request.kind === 'prompt')) return { ok: false, error: 'Pi is still working on the previous prompt; sending is disabled until it finishes.' };
   const requestId: string = `req-${session.nextRequest++}`;
-  session.pendingPrompt = { id: requestId, prompt: prompt.trim() };
+  session.requests.set(requestId, { kind: 'prompt', prompt: prompt.trim(), generation: session.generation });
   writePiCommand(session, `${JSON.stringify({ id: requestId, type: 'prompt', message: prompt.trim() })}\n`);
   return { ok: true };
 });
+
+function failRequests(session: PiSession, error: string): void {
+  for (const request of session.requests.values()) {
+    if (request.timer) clearTimeout(request.timer);
+    request.resolve?.({ ok: false, error });
+  }
+  session.requests.clear();
+}
+
+const commands: Record<string, string> = {
+  abort: 'abort', steer: 'steer', followUp: 'follow_up', clearQueue: 'clear_queue',
+  getState: 'get_state', getStats: 'get_session_stats', getModels: 'get_available_models',
+  setModel: 'set_model', cycleModel: 'cycle_model', getThinkingLevels: 'get_available_thinking_levels',
+  setThinkingLevel: 'set_thinking_level', cycleThinkingLevel: 'cycle_thinking_level',
+};
+for (const [channel, kind] of Object.entries(commands)) {
+  ipcMain.handle(`pi:${channel}`, (event: Electron.IpcMainInvokeEvent, id: unknown, ...args: unknown[]): Promise<RpcResult> => {
+    const session = typeof id === 'string' ? piSessions.get(id) : undefined;
+    if (!session || session.window.webContents !== event.sender) return Promise.resolve({ ok: false, error: 'No active Pi session for this tab.' });
+    if (session.closing) return Promise.resolve({ ok: false, error: 'The Pi session is shutting down.' });
+    const payload: Record<string, string> = {};
+    if (kind === 'steer' || kind === 'follow_up') {
+      if (typeof args[0] !== 'string' || !args[0].trim()) return Promise.resolve({ ok: false, error: 'The prompt is empty.' });
+      payload['message'] = args[0].trim();
+    } else if (kind === 'set_model') {
+      if (typeof args[0] !== 'string' || !args[0].trim() || typeof args[1] !== 'string' || !args[1].trim()) return Promise.resolve({ ok: false, error: 'Provider and model ID must be non-empty strings.' });
+      payload['provider'] = args[0].trim(); payload['modelId'] = args[1].trim();
+    } else if (kind === 'set_thinking_level') {
+      if (typeof args[0] !== 'string' || !levels.includes(args[0])) return Promise.resolve({ ok: false, error: 'Invalid thinking level.' });
+      payload['level'] = args[0];
+    }
+    const requestId = `req-${session.nextRequest++}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { session.requests.delete(requestId); resolve({ ok: false, error: 'Pi command timed out.' }); }, 10000);
+      session.requests.set(requestId, { kind, resolve, timer, generation: session.generation });
+      writePiCommand(session, `${JSON.stringify({ id: requestId, type: kind, ...payload })}
+`);
+    });
+  });
+}
 
 ipcMain.handle('pi:close', (event: Electron.IpcMainInvokeEvent, id: unknown): { ok: boolean } => {
   const session: PiSession | undefined = typeof id === 'string' ? piSessions.get(id) : undefined;

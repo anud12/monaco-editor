@@ -26,13 +26,14 @@ export function getPiBridge(): PiBridge | null {
   return bridge;
 }
 
-export type PiStatus = 'idle' | 'launching' | 'ready' | 'working' | 'error';
+export type PiStatus = 'idle' | 'launching' | 'ready' | 'working' | 'stopping' | 'error';
 
 export const PI_STATUS_TEXT: Record<PiStatus, string> = {
   idle: 'No Pi session. Choose a working directory to start one.',
   launching: 'Starting Piâ€¦',
   ready: 'Pi is ready.',
   working: 'Pi is working. Sending is disabled until it finishes.',
+  stopping: 'stopping…',
   error: 'The last Pi operation failed. See the output above.',
 };
 
@@ -52,16 +53,23 @@ export class PiConversation {
   status: PiStatus = 'idle';
   /** True between a submitted prompt and agent-settled / failure; used to gate sending. */
   working = false;
+  aborting = false;
+  steering: string[] = [];
+  followUp: string[] = [];
 
   private unsubscribe: (() => void) | null = null;
   private sessionId: string | null = null;
   private lines: string[] = [];
+  private updates = new Map<string, number>();
+  private bash = new Map<string, string>();
   private streams = new Map<string, StreamBlock>();
 
   constructor(
     private readonly appendLines: (lines: string[]) => void,
     private readonly setStatus: (text: string) => void,
     private readonly setTail: (tail: string | null) => void,
+    private readonly replaceLines?: (lines: string[]) => void,
+    private readonly onChange?: (event: PiEvent) => void,
   ) {}
 
   /**
@@ -72,12 +80,15 @@ export class PiConversation {
     if (fresh) {
       this.lines = [];
       this.streams.clear();
+      this.updates.clear();
+      this.bash.clear();
       this.setTail(null);
       this.note(`New pi-gui session for ${directory}.`);
       this.note('The previous conversation was cleared; this tab now talks to a new Pi process.');
     } else {
       this.note(`pi-gui session for ${directory}.`);
     }
+    this.working = false; this.aborting = false; this.steering = []; this.followUp = [];
     this.status = 'launching';
     this.setStatus(PI_STATUS_TEXT.launching);
   }
@@ -116,12 +127,29 @@ export class PiConversation {
     this.sessionId = null;
   }
 
-  private note(line: string): void {
+  note(line: string): void {
     this.lines.push(line);
     this.appendLines([line]);
   }
 
+  markStopping(): void {
+    this.aborting = true; this.status = 'stopping'; this.setStatus(PI_STATUS_TEXT.stopping);
+  }
+
+  finishStopping(): void {
+    this.aborting = false;
+    if (this.working) { this.status = 'working'; this.setStatus(PI_STATUS_TEXT.working); }
+    else this.markReady();
+  }
+
+  private updateLine(key: string, line: string): void {
+    const index = this.updates.get(key);
+    if (index === undefined) { this.updates.set(key, this.lines.length); this.note(line); }
+    else { this.lines[index] = line; this.replaceLines?.(this.lines); }
+  }
+
   private fail(): void {
+    this.aborting = false;
     this.working = false;
     this.status = 'error';
     this.setStatus(PI_STATUS_TEXT.error);
@@ -129,6 +157,15 @@ export class PiConversation {
 
   handle(event: PiEvent): void {
     switch (event.type) {
+      case 'queue-update': this.steering = [...event.steering]; this.followUp = [...event.followUp]; break;
+      case 'retry-start': this.note(`Retry ${event.attempt}/${event.maxAttempts}: ${event.errorMessage}`); break;
+      case 'retry-end': this.note(`Retry ${event.success ? 'succeeded' : 'failed'} (attempt ${event.attempt})${event.finalError ? `: ${event.finalError}` : ''}`); break;
+      case 'compaction-start': this.note(`Compaction started: ${event.reason}`); break;
+      case 'compaction-end': this.note(`Compaction ${event.aborted ? 'aborted' : event.errorMessage ? 'failed' : 'finished'}: ${event.reason}${event.summary ? ` — ${event.summary}` : ''}${event.tokensBefore !== undefined ? ` · ${event.tokensBefore} tokens before` : ''}${event.estimatedTokensAfter !== undefined ? ` · ${event.estimatedTokensAfter} tokens after` : ''}${event.errorMessage ? ` · ${event.errorMessage}` : ''}${event.willRetry ? ' · will retry' : ''}`); break;
+      case 'tool-update': this.updateLine(`tool:${event.toolCallId}`, `Tool: ${event.toolName} ${event.partialResult.slice(0, 200)}`); break;
+      case 'bash-update': { const text = ((this.bash.get(event.id) ?? '') + event.delta).slice(-200); this.bash.set(event.id, text); this.updateLine(`bash:${event.id}`, `Bash: …${text}`); break; }
+      case 'thinking-level-changed': this.note(`Thinking level: ${event.level}`); break;
+      case 'session-info-changed': this.note(`Session: ${event.name ?? '(unnamed)'}`); break;
       case 'launch-failed':
         this.note(`Error: could not start Pi: ${event.error}`);
         this.fail();
@@ -201,6 +238,7 @@ export class PiConversation {
         break;
       case 'agent-settled':
         this.working = false;
+        this.aborting = false;
         if (event.aborted) this.note('Note: the run was aborted.');
         this.markReady();
         break;
@@ -216,5 +254,6 @@ export class PiConversation {
         break;
       }
     }
+    this.onChange?.(event);
   }
 }

@@ -15,6 +15,16 @@ export type AssistantDeltaKind = 'text' | 'thinking';
 
 /** Normalized events delivered to the renderer for one pi-gui session. */
 export type PiEvent =
+  | { type: 'queue-update'; steering: string[]; followUp: string[] }
+  | { type: 'turn-start' | 'turn-end' }
+  | { type: 'tool-update'; toolCallId: string; toolName: string; partialResult: string }
+  | { type: 'retry-start'; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
+  | { type: 'retry-end'; success: boolean; attempt: number; finalError?: string }
+  | { type: 'compaction-start'; reason: string }
+  | { type: 'compaction-end'; reason: string; aborted: boolean; willRetry: boolean; summary?: string; tokensBefore?: number; estimatedTokensAfter?: number; errorMessage?: string }
+  | { type: 'bash-update'; id: string; delta: string }
+  | { type: 'thinking-level-changed'; level: ThinkingLevel }
+  | { type: 'session-info-changed'; name?: string }
   | { type: 'launch-failed'; error: string }
   | { type: 'exited'; code: number | null; signal: string | null }
   | { type: 'prompt-accepted'; prompt: string; disposition: PromptDisposition }
@@ -40,12 +50,45 @@ export type PiLaunchResult = { ok: true; id: string } | { ok: false; error: stri
 /** Result of asking the main process to submit a prompt. */
 export type PiSendResult = { ok: true } | { ok: false; error: string };
 
+export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type PiResult<T> = { ok: true; data: T } | { ok: false; error: string };
+export interface PiModel {
+  id: string; name: string; api: string; provider: string; baseUrl: string; reasoning: boolean;
+  input: string[]; contextWindow: number; maxTokens: number;
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+}
+export interface PiState {
+  model?: PiModel; thinkingLevel: ThinkingLevel; isStreaming: boolean; isCompacting: boolean;
+  steeringMode: string; followUpMode: string; sessionFile?: string; sessionId: string; sessionName?: string;
+  autoCompactionEnabled: boolean; messageCount: number; pendingMessageCount: number;
+}
+export interface PiStats {
+  sessionFile?: string; sessionId: string; userMessages: number; assistantMessages: number;
+  toolCalls: number; toolResults: number; totalMessages: number;
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+  cost: number; contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null } | null;
+}
+export interface PiQueue { steering: string[]; followUp: string[] }
+export type PiAccepted = { disposition: 'queued' | 'handled' };
+
 /** Bridge exposed by the desktop preload script as `window.piGui`. */
 export interface PiBridge {
   /** Start a new Pi RPC session rooted at the given working directory. */
   launch(directory: string): Promise<PiLaunchResult>;
   /** Submit a prompt to an active session. */
   send(sessionId: string, prompt: string): Promise<PiSendResult>;
+  abort(sessionId: string): Promise<PiResult<undefined>>;
+  steer(sessionId: string, message: string): Promise<PiResult<PiAccepted>>;
+  followUp(sessionId: string, message: string): Promise<PiResult<PiAccepted>>;
+  clearQueue(sessionId: string): Promise<PiResult<PiQueue>>;
+  getState(sessionId: string): Promise<PiResult<PiState>>;
+  getStats(sessionId: string): Promise<PiResult<PiStats>>;
+  getModels(sessionId: string): Promise<PiResult<{ models: PiModel[] }>>;
+  setModel(sessionId: string, provider: string, modelId: string): Promise<PiResult<PiModel>>;
+  cycleModel(sessionId: string): Promise<PiResult<{ model: PiModel; thinkingLevel: ThinkingLevel; isScoped: boolean } | null>>;
+  getThinkingLevels(sessionId: string): Promise<PiResult<{ levels: ThinkingLevel[] }>>;
+  setThinkingLevel(sessionId: string, level: ThinkingLevel): Promise<PiResult<undefined>>;
+  cycleThinkingLevel(sessionId: string): Promise<PiResult<{ level: ThinkingLevel } | null>>;
   /** Request an orderly shutdown of a session; safe to call for unknown ids. */
   close(sessionId: string): Promise<{ ok: boolean }>;
   /** Native folder picker; resolves to null when the user cancels. */

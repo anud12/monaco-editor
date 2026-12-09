@@ -1,7 +1,24 @@
 'use strict';
 let buffer = '';
 let cancelled = false;
+let streaming = false;
+let timer;
+let steering = [];
+let followUp = [];
+let runs = 0;
+let compacted = false;
+let modelIndex = 0;
+let thinking = 'medium';
+const models = ['alpha', 'beta'].map((id) => ({ id, name: id, api: 'fake', provider: 'fake', baseUrl: '', reasoning: true, input: ['text'], contextWindow: 1000, maxTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }));
 const emit = (record) => process.stdout.write(`${JSON.stringify(record)}\n`);
+const response = (record, data) => emit({ id: record.id, type: 'response', command: record.type, success: true, ...(data === undefined ? {} : { data }) });
+const queue = () => emit({ type: 'queue_update', steering, followUp });
+function settled() {
+  streaming = false; runs++;
+  emit({ type: 'turn_end' }); emit({ type: 'agent_end' }); emit({ type: 'agent_settled', aborted: false });
+  const next = followUp.shift();
+  if (next !== undefined) { queue(); start(next); }
+}
 function finish(prompt) {
   const text = `Echo: ${prompt} cwd: ${process.cwd()}`;
   emit({ type: 'turn_start' });
@@ -10,43 +27,43 @@ function finish(prompt) {
   emit({ type: 'message_start', message: { role: 'assistant' } });
   for (const delta of [`Echo: ${prompt} `, '', `cwd: ${process.cwd()}`]) emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta } });
   emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } });
-  emit({ type: 'turn_end' });
-  emit({ type: 'agent_end' });
-  emit({ type: 'agent_settled', aborted: false });
+  settled();
 }
-function handle(record) {
-  if (record.type === 'extension_ui_response') { cancelled = record.id === 'ui-1' && record.cancelled === true; return; }
-  if (record.type !== 'prompt') return;
-  const prompt = record.message;
-  if (prompt.startsWith('REJECT:')) { emit({ id: record.id, type: 'response', command: 'prompt', success: false, error: 'The model provider rejected the request.' }); return; }
-  emit({ id: record.id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
-  emit({ type: 'agent_start' });
+function start(prompt) {
+  streaming = true; emit({ type: 'agent_start' });
   if (prompt.startsWith('CRASH:')) { process.stdout.write('', () => process.exit(3)); return; }
   if (prompt.startsWith('HANG:')) return;
   if (prompt.startsWith('SLOW:')) {
-    emit({ type: 'message_start', message: { role: 'assistant' } });
+    emit({ type: 'turn_start' }); emit({ type: 'message_start', message: { role: 'assistant' } });
     emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Partial response' } });
     emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 1, delta: 'private thinking' } });
-    setTimeout(() => {
-      emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: `Echo: ${prompt} cwd: ${process.cwd()}` }], stopReason: 'stop' } });
-      emit({ type: 'turn_end' }); emit({ type: 'agent_end' }); emit({ type: 'agent_settled', aborted: false });
-    }, 1500);
-    return;
+    timer = setTimeout(() => { emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: `Echo: ${prompt} cwd: ${process.cwd()}` }], stopReason: 'stop' } }); settled(); }, prompt.startsWith('SLOW: QUEUE') ? 5000 : 1500); return;
   }
-  if (prompt.startsWith('UI:')) {
-    emit({ type: 'extension_ui_request', id: 'ui-1', method: 'confirm', title: 'Allow dangerous command?' });
-    setTimeout(() => { emit({ type: 'extension_ui_request', id: 'ui-2', method: 'notify', message: 'Command blocked by user' }); void cancelled; finish(prompt); }, 300);
-    return;
-  }
+  if (prompt.startsWith('UI:')) { emit({ type: 'extension_ui_request', id: 'ui-1', method: 'confirm', title: 'Allow dangerous command?' }); timer = setTimeout(() => { emit({ type: 'extension_ui_request', id: 'ui-2', method: 'notify', message: 'Command blocked by user' }); void cancelled; finish(prompt); }, 300); return; }
+  if (prompt.startsWith('RETRY:')) { emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage: 'temporary failure' }); emit({ type: 'auto_retry_end', success: true, attempt: 2 }); }
+  compacted = prompt.startsWith('COMPACT:');
+  if (compacted) { emit({ type: 'compaction_start', reason: 'threshold' }); emit({ type: 'compaction_end', reason: 'threshold', result: { summary: 'summary', tokensBefore: 100, estimatedTokensAfter: 20 }, aborted: false, willRetry: false }); }
+  if (prompt.startsWith('TOOLS:')) { emit({ type: 'tool_execution_start', toolCallId: 'tool-1', toolName: 'fake', args: {} }); emit({ type: 'tool_execution_update', toolCallId: 'tool-1', toolName: 'fake', partialResult: { content: [{ type: 'text', text: 'progress' }] } }); emit({ type: 'tool_execution_end', toolCallId: 'tool-1', toolName: 'fake', isError: false }); }
+  if (prompt.startsWith('BASH:')) { emit({ type: 'bash_execution_update', id: 'bash-1', delta: 'first ' }); emit({ type: 'bash_execution_update', id: 'bash-1', delta: 'second' }); }
   finish(prompt);
 }
+function handle(record) {
+  if (record.type === 'extension_ui_response') { cancelled = record.id === 'ui-1' && record.cancelled === true; return; }
+  if (record.type === 'prompt') { if (record.message.startsWith('REJECT:')) { emit({ id: record.id, type: 'response', command: 'prompt', success: false, error: 'The model provider rejected the request.' }); return; } response(record, { disposition: 'started' }); start(record.message); return; }
+  if (record.type === 'abort') { clearTimeout(timer); streaming = false; emit({ type: 'agent_settled', aborted: true }); response(record); return; }
+  if (record.type === 'steer' || record.type === 'follow_up') { (record.type === 'steer' ? steering : followUp).push(record.message); response(record, { disposition: 'queued' }); queue(); if (!streaming && record.type === 'follow_up') { const next = followUp.shift(); queue(); start(next); } return; }
+  if (record.type === 'clear_queue') { const data = { steering, followUp }; steering = []; followUp = []; response(record, data); queue(); return; }
+  if (record.type === 'get_state') { response(record, { model: models[modelIndex], thinkingLevel: thinking, isStreaming: streaming, isCompacting: false, steeringMode: 'all', followUpMode: 'one-at-a-time', sessionId: 'fake-session', autoCompactionEnabled: true, messageCount: runs * 2, pendingMessageCount: steering.length + followUp.length }); return; }
+  if (record.type === 'get_session_stats') { response(record, { sessionId: 'fake-session', userMessages: runs, assistantMessages: runs, toolCalls: 0, toolResults: 0, totalMessages: runs * 2, tokens: { input: runs * 10, output: runs * 5, cacheRead: 0, cacheWrite: 0, total: runs * 15 }, cost: runs * 0.01, contextUsage: compacted ? null : { tokens: runs * 15, contextWindow: 1000, percent: runs } }); return; }
+  if (record.type === 'get_available_models') { response(record, { models }); return; }
+  if (record.type === 'set_model') { const index = models.findIndex((model) => model.provider === record.provider && model.id === record.modelId); if (index < 0) { emit({ id: record.id, type: 'response', command: record.type, success: false, error: 'Model not found' }); return; } modelIndex = index; response(record, models[modelIndex]); return; }
+  if (record.type === 'cycle_model') { modelIndex = (modelIndex + 1) % models.length; response(record, { model: models[modelIndex], thinkingLevel: thinking, isScoped: false }); return; }
+  if (record.type === 'get_available_thinking_levels') { response(record, { levels: ['off', 'low', 'medium', 'high'] }); return; }
+  if (record.type === 'set_thinking_level') { thinking = record.level; response(record); emit({ type: 'thinking_level_changed', level: thinking }); return; }
+  if (record.type === 'cycle_thinking_level') { thinking = thinking === 'high' ? 'off' : 'high'; response(record, { level: thinking }); emit({ type: 'thinking_level_changed', level: thinking }); }
+}
 process.stdin.on('data', (chunk) => {
-  buffer += chunk.toString('utf8');
-  let index;
-  while ((index = buffer.indexOf('\n')) >= 0) {
-    let line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
-    if (line.endsWith('\r')) line = line.slice(0, -1);
-    try { handle(JSON.parse(line)); } catch { /* Ignore malformed input. */ }
-  }
+  buffer += chunk.toString('utf8'); let index;
+  while ((index = buffer.indexOf('\n')) >= 0) { let line = buffer.slice(0, index); buffer = buffer.slice(index + 1); if (line.endsWith('\r')) line = line.slice(0, -1); try { handle(JSON.parse(line)); } catch { /* Ignore malformed input. */ } }
 });
 process.stdin.on('end', () => process.exit(0));

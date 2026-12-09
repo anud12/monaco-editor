@@ -7,7 +7,7 @@ import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
 import { downloadFile, readFiles, type OpenedFile } from './files';
 import { serializeState, type EditorState, type LayoutState } from './state';
 import { getPiBridge, isDesktopMode, PiConversation, PI_STATUS_TEXT } from './pi';
-import type { PiBridge, PiLaunchResult, PiSendResult } from './pi-protocol';
+import type { PiBridge, PiLaunchResult, PiSendResult, ThinkingLevel } from './pi-protocol';
 import './style.css';
 
 document.body.classList.toggle('desktop', __APP_MODE__ === 'desktop');
@@ -73,6 +73,18 @@ interface PiTab {
   promptEditor: monaco.editor.IStandaloneCodeEditor;
   sendButton: HTMLButtonElement;
   statusElement: HTMLElement;
+  modelSelect: HTMLSelectElement;
+  thinkingSelect: HTMLSelectElement;
+  statsElement: HTMLElement;
+  errorElement: HTMLElement;
+  queueElement: HTMLElement;
+  stopButton: HTMLButtonElement;
+  steerButton: HTMLButtonElement;
+  followButton: HTMLButtonElement;
+  clearButton: HTMLButtonElement;
+  busy: boolean;
+  statsVersion: number;
+  launchVersion: number;
   conversation: PiConversation;
   sessionId: string | null;
   closing: boolean;
@@ -459,14 +471,69 @@ function addFile(group: Group, file: OpenedFile, preview: boolean): void {
 
 function updatePiSend(tab: PiTab): void {
   const promptEmpty: boolean = tab.promptModel.getValue().trim().length === 0;
-  tab.sendButton.disabled = tab.sessionId === null || promptEmpty
-    || tab.conversation.status === 'launching' || tab.conversation.working;
+  const active = tab.sessionId !== null && !tab.closing;
+  tab.sendButton.disabled = !active || promptEmpty || tab.conversation.status === 'launching' || tab.conversation.working;
+  tab.stopButton.disabled = !active || !tab.conversation.working || tab.conversation.aborting || tab.busy;
+  tab.steerButton.disabled = !active || !tab.conversation.working || promptEmpty || tab.busy;
+  tab.followButton.disabled = !active || promptEmpty || tab.busy;
+  tab.clearButton.disabled = !active || tab.busy || tab.conversation.steering.length + tab.conversation.followUp.length === 0;
+  tab.modelSelect.disabled = !active || tab.busy || tab.modelSelect.options.length === 0;
+  tab.thinkingSelect.disabled = !active || tab.busy || tab.thinkingSelect.options.length === 0 || (tab.thinkingSelect.options.length === 1 && tab.thinkingSelect.value === 'off');
+  tab.queueElement.textContent = `queue: ${tab.conversation.steering.length} steer · ${tab.conversation.followUp.length} follow-up`;
+}
+
+function piCurrent(tab: PiTab, id: string): boolean { return !tab.closing && tab.sessionId === id; }
+
+async function refreshPiStats(tab: PiTab, bridge: PiBridge, id: string): Promise<void> {
+  const version = ++tab.statsVersion;
+  tab.statsElement.textContent = 'tokens: – · cost: – · context: –';
+  try {
+    const result = await bridge.getStats(id);
+    if (!piCurrent(tab, id) || version !== tab.statsVersion) return;
+    if (!result.ok) { tab.errorElement.textContent = `Stats: ${result.error}`; return; }
+    const stats = result.data;
+    tab.statsElement.textContent = `tokens: ${stats.tokens?.total ?? '–'} · cost: ${stats.cost ?? '–'} · context: ${stats.contextUsage?.percent == null ? '–' : `${stats.contextUsage.percent}%`}`;
+  } catch (error: unknown) { if (piCurrent(tab, id) && version === tab.statsVersion) tab.errorElement.textContent = `Stats: ${String(error)}`; }
+}
+
+async function refreshPiSettings(tab: PiTab, bridge: PiBridge, id: string): Promise<void> {
+  try {
+    const [models, levels, state] = await Promise.all([bridge.getModels(id), bridge.getThinkingLevels(id), bridge.getState(id)]);
+    if (!piCurrent(tab, id)) return;
+    const errors: string[] = [];
+    if (models.ok) {
+      const old = tab.modelSelect.value;
+      tab.modelSelect.replaceChildren(...models.data.models.map((model) => {
+        const option = document.createElement('option');
+        option.value = JSON.stringify([model.provider, model.id]); option.textContent = `${model.provider}/${model.id}`; return option;
+      }));
+      const selected = state.ok && state.data.model ? JSON.stringify([state.data.model.provider, state.data.model.id]) : old;
+      if (Array.from(tab.modelSelect.options).some((option) => option.value === selected)) tab.modelSelect.value = selected;
+      tab.modelSelect.dataset.lastGood = tab.modelSelect.value;
+    } else errors.push(`Models: ${models.error}`);
+    if (levels.ok) {
+      const old = tab.thinkingSelect.value;
+      tab.thinkingSelect.replaceChildren(...levels.data.levels.map((level) => {
+        const option = document.createElement('option'); option.value = level; option.textContent = level; return option;
+      }));
+      const selected = state.ok ? state.data.thinkingLevel : old;
+      if (Array.from(tab.thinkingSelect.options).some((option) => option.value === selected)) tab.thinkingSelect.value = selected;
+    } else errors.push(`Thinking levels: ${levels.error}`);
+    if (!state.ok) errors.push(`State: ${state.error}`);
+    tab.errorElement.textContent = errors.join(' · ');
+    updatePiSend(tab);
+  } catch (error: unknown) { if (piCurrent(tab, id)) tab.errorElement.textContent = `Settings: ${String(error)}`; }
 }
 
 function startPiSession(tab: PiTab, directory: string): void {
   const bridge: PiBridge | null = getPiBridge();
   if (!bridge) return;
   const previous: string | null = tab.sessionId;
+  const launchVersion = ++tab.launchVersion;
+  ++tab.statsVersion;
+  tab.statsElement.textContent = 'tokens: – · cost: – · context: –';
+  tab.errorElement.textContent = '';
+  tab.busy = false;
   tab.sessionId = null;
   tab.conversation.detach();
   tab.directoryElement.textContent = directory;
@@ -475,7 +542,7 @@ function startPiSession(tab: PiTab, directory: string): void {
   updatePiSend(tab);
   const launch = (): void => {
     void bridge.launch(directory).then((result: PiLaunchResult): void => {
-      if (tab.closing || tab.sessionId !== null) {
+      if (tab.closing || tab.sessionId !== null || tab.launchVersion !== launchVersion) {
         if (result.ok) void bridge.close(result.id);
         return;
       }
@@ -488,8 +555,10 @@ function startPiSession(tab: PiTab, directory: string): void {
       tab.conversation.bind(bridge, result.id);
       tab.conversation.markReady();
       updatePiSend(tab);
+      void refreshPiSettings(tab, bridge, result.id);
+      void refreshPiStats(tab, bridge, result.id);
     }).catch((error: unknown): void => {
-      if (tab.closing || tab.sessionId !== null) return;
+      if (tab.closing || tab.sessionId !== null || tab.launchVersion !== launchVersion) return;
       tab.conversation.handle({ type: 'launch-failed', error: String(error) });
       updatePiSend(tab);
     });
@@ -507,8 +576,9 @@ async function submitPiPrompt(tab: PiTab): Promise<void> {
   tab.promptModel.setValue('');
   tab.conversation.markSubmitted();
   updatePiSend(tab);
-  const result: PiSendResult = await bridge.send(tab.sessionId, prompt).catch((error: unknown): PiSendResult => ({ ok: false, error: String(error) }));
-  if (tab.closing || tab.sessionId === null) return;
+  const id = tab.sessionId;
+  const result: PiSendResult = await bridge.send(id, prompt).catch((error: unknown): PiSendResult => ({ ok: false, error: String(error) }));
+  if (!piCurrent(tab, id)) return;
   if (!result.ok) {
     tab.conversation.handle({ type: 'prompt-rejected', prompt, error: `Could not send the prompt: ${result.error}` });
     updatePiSend(tab);
@@ -545,6 +615,13 @@ function createPiTab(group: Group, name: string): PiTab {
   directoryElement.setAttribute('role', 'status');
   directoryElement.textContent = 'No working directory selected.';
   directoryRow.append(folderButton, directoryElement);
+  const strip = document.createElement('div'); strip.className = 'pi-strip';
+  const modelSelect = document.createElement('select'); modelSelect.setAttribute('aria-label', 'Model');
+  const thinkingSelect = document.createElement('select'); thinkingSelect.setAttribute('aria-label', 'Thinking level');
+  const statsElement = document.createElement('span'); statsElement.className = 'pi-stats';
+  statsElement.textContent = 'tokens: – · cost: – · context: –';
+  strip.append('Model', modelSelect, 'Thinking', thinkingSelect, statsElement);
+  const errorElement = document.createElement('div'); errorElement.className = 'pi-error'; errorElement.setAttribute('role', 'alert');
   const outputElement: HTMLDivElement = document.createElement('div');
   outputElement.className = 'pi-output';
   const promptElement: HTMLDivElement = document.createElement('div');
@@ -559,8 +636,12 @@ function createPiTab(group: Group, name: string): PiTab {
   statusElement.className = 'pi-status';
   statusElement.setAttribute('role', 'status');
   statusElement.textContent = PI_STATUS_TEXT.idle;
-  actions.append(sendButton, statusElement);
-  container.append(directoryRow, outputElement, promptElement, actions);
+  const button = (label: string): HTMLButtonElement => { const item = document.createElement('button'); item.type = 'button'; item.textContent = label; return item; };
+  const stopButton = button('Stop'); const steerButton = button('Steer');
+  const followButton = button('Follow-up'); const clearButton = button('Clear queue');
+  const queueElement = document.createElement('span'); queueElement.className = 'pi-queue';
+  actions.append(sendButton, stopButton, steerButton, followButton, queueElement, clearButton, statusElement);
+  container.append(directoryRow, strip, errorElement, outputElement, promptElement, actions);
   group.root.append(container);
   const outputModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-output/${nextId++}` }));
   const promptModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-prompt/${nextId++}` }));
@@ -580,6 +661,8 @@ function createPiTab(group: Group, name: string): PiTab {
   const tab: PiTab = {
     kind: 'pi', name, preview: false, container, directoryElement, folderButton,
     outputModel, promptModel, outputEditor, promptEditor, sendButton, statusElement,
+    modelSelect, thinkingSelect, statsElement, errorElement, queueElement, stopButton, steerButton, followButton, clearButton,
+    busy: false, statsVersion: 0, launchVersion: 0,
     conversation: new PiConversation(
       (lines: string[]): void => {
         const text: string = lines.join('\n');
@@ -591,6 +674,14 @@ function createPiTab(group: Group, name: string): PiTab {
         const current: string = committedOutput();
         tail = value;
         renderOutput(current);
+      },
+      (lines: string[]): void => { renderOutput(lines.join('\n')); },
+      (event): void => {
+        updatePiSend(tab);
+        if (event.type === 'agent-settled' && tab.sessionId) {
+          const bridge = getPiBridge(); if (bridge) void refreshPiStats(tab, bridge, tab.sessionId);
+        }
+        if (event.type === 'thinking-level-changed') thinkingSelect.value = event.level;
       },
     ),
     sessionId: null,
@@ -608,8 +699,58 @@ function createPiTab(group: Group, name: string): PiTab {
       }
       startPiSession(tab, directory);
     }).catch((error: unknown): void => {
+      if (tab.closing) return;
       statusElement.textContent = `Could not open the folder picker: ${String(error)}`;
     }).finally((): void => { folderButton.disabled = tab.closing; });
+  });
+  const runAction = async (action: 'stop' | 'steer' | 'follow' | 'clear'): Promise<void> => {
+    const bridge = getPiBridge(); const id = tab.sessionId;
+    if (!bridge || !id || tab.closing || tab.busy) return;
+    const text = promptModel.getValue().trim();
+    if ((action === 'steer' || action === 'follow') && !text) return;
+    tab.busy = true;
+    if (action === 'stop') { tab.conversation.markStopping(); statusElement.textContent = 'stopping…'; }
+    updatePiSend(tab);
+    try {
+      const result = action === 'stop' ? await bridge.abort(id) : action === 'steer' ? await bridge.steer(id, text) : action === 'follow' ? await bridge.followUp(id, text) : await bridge.clearQueue(id);
+      if (!piCurrent(tab, id)) return;
+      if (!result.ok) tab.conversation.note(`Error: ${result.error}`);
+      else if (action === 'steer' || action === 'follow') {
+        if (promptModel.getValue().trim() === text) promptModel.setValue('');
+        tab.conversation.note(`${action === 'steer' ? 'Steered' : 'Queued'}: ${text}`);
+      }
+    } catch (error: unknown) { if (piCurrent(tab, id)) tab.conversation.note(`Error: ${String(error)}`); }
+    finally {
+      if (piCurrent(tab, id)) { tab.busy = false; if (action === 'stop' && tab.conversation.aborting) tab.conversation.finishStopping(); updatePiSend(tab); }
+    }
+  };
+  stopButton.addEventListener('click', () => { void runAction('stop'); });
+  steerButton.addEventListener('click', () => { void runAction('steer'); });
+  followButton.addEventListener('click', () => { void runAction('follow'); });
+  clearButton.addEventListener('click', () => { void runAction('clear'); });
+  modelSelect.addEventListener('change', () => {
+    const bridge = getPiBridge(); const id = tab.sessionId;
+    if (!bridge || !id || tab.busy) return;
+    const option = modelSelect.selectedOptions[0];
+    const model = option ? JSON.parse(option.value) as [string, string] : null;
+    if (!model) return;
+    tab.busy = true; updatePiSend(tab);
+    void bridge.setModel(id, model[0], model[1]).then(async (result) => {
+      if (!piCurrent(tab, id)) return;
+      if (!result.ok) { modelSelect.value = modelSelect.dataset.lastGood ?? ''; errorElement.textContent = `Model: ${result.error}`; }
+      await refreshPiSettings(tab, bridge, id);
+      if (piCurrent(tab, id) && !result.ok) errorElement.textContent = `Model: ${result.error}`;
+    }).catch((error: unknown) => { if (piCurrent(tab, id)) { modelSelect.value = modelSelect.dataset.lastGood ?? ''; errorElement.textContent = `Model: ${String(error)}`; } }).finally(() => { if (piCurrent(tab, id)) { tab.busy = false; updatePiSend(tab); } });
+  });
+  thinkingSelect.addEventListener('change', () => {
+    const bridge = getPiBridge(); const id = tab.sessionId;
+    if (!bridge || !id || tab.busy) return;
+    tab.busy = true; updatePiSend(tab);
+    void bridge.setThinkingLevel(id, thinkingSelect.value as ThinkingLevel).then(async (result) => {
+      if (!piCurrent(tab, id)) return;
+      await refreshPiSettings(tab, bridge, id);
+      if (piCurrent(tab, id) && !result.ok) errorElement.textContent = `Thinking level: ${result.error}`;
+    }).catch((error: unknown) => { if (piCurrent(tab, id)) errorElement.textContent = `Thinking level: ${String(error)}`; }).finally(() => { if (piCurrent(tab, id)) { tab.busy = false; updatePiSend(tab); } });
   });
   sendButton.addEventListener('click', (): void => { void submitPiPrompt(tab); });
   promptEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, (): void => { void submitPiPrompt(tab); });

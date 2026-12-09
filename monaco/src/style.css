@@ -49,5 +49,9 @@ button:disabled { opacity: .5; cursor: default; }
 .pi-directory { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
 .pi-output { flex: 3; min-height: 0; }
 .pi-prompt { flex: 1; min-height: 80px; border-top: 1px solid var(--border); }
-.pi-actions { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-top: 1px solid var(--border); }
+.pi-strip, .pi-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 4px 6px; border-top: 1px solid var(--border); }
+.pi-strip select { min-width: 0; max-width: 240px; color: var(--primary); background: var(--background); border: 1px solid var(--border); border-radius: 3px; padding: 4px; }
+.pi-strip select:disabled { opacity: .5; }
+.pi-stats, .pi-queue { white-space: nowrap; opacity: .85; }
+.pi-error:not(:empty) { padding: 4px 6px; color: var(--primary); }
 .pi-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
