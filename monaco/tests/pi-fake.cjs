@@ -67,6 +67,13 @@ function start(prompt) {
   if (prompt.startsWith('RETRY:')) { emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage: 'temporary failure' }); emit({ type: 'auto_retry_end', success: true, attempt: 2 }); }
   compacted = prompt.startsWith('COMPACT:');
   if (compacted) { emit({ type: 'compaction_start', reason: 'threshold' }); emit({ type: 'compaction_end', reason: 'threshold', result: { summary: 'summary', tokensBefore: 100, estimatedTokensAfter: 20 }, aborted: false, willRetry: false }); }
+  if (prompt.startsWith('PARTIAL:')) {
+    emit({ type: 'tool_execution_start', toolCallId: 'partial-1', toolName: 'fake', args: {} });
+    timer = setTimeout(() => {
+      emit({ type: 'tool_execution_update', toolCallId: 'partial-1', toolName: 'fake', partialResult: { content: [{ type: 'text', text: 'updated progress' }] } });
+      timer = setTimeout(() => { emit({ type: 'tool_execution_end', toolCallId: 'partial-1', toolName: 'fake', isError: false, result: { content: [{ type: 'text', text: 'complete' }] } }); finish(prompt); }, 1000);
+    }, 1000); return;
+  }
   if (prompt.startsWith('TOOLS:')) {
     for (const [toolCallId, toolName, isError] of [['tool-1', 'bash', false], ['tool-2', 'fake', true]]) {
       const args = { command: 'example' };

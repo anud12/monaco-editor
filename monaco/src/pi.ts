@@ -38,7 +38,7 @@ export const PI_STATUS_TEXT: Record<PiStatus, string> = {
 };
 
 export type TranscriptBlockKind = 'note' | 'user' | 'thinking' | 'tool' | 'reply';
-export interface TranscriptBlock { kind: TranscriptBlockKind; id?: string; lines: string[]; }
+export interface TranscriptBlock { kind: TranscriptBlockKind; id: string; lines: string[]; }
 
 interface StreamBlock {
   kind: 'text' | 'thinking';
@@ -71,16 +71,25 @@ export class PiConversation {
     this.thinkingVisible = value;
     this.refresh();
   }
+  private nextBlockId = 0;
+  private streamGeneration = 0;
+  private listeners = new Set<(blocks: readonly TranscriptBlock[], active: readonly string[]) => void>();
   private thinkingSize = 0;
   private streams = new Map<string, StreamBlock>();
 
   constructor(
-    private readonly appendLines: (lines: string[]) => void,
     private readonly setStatus: (text: string) => void,
-    private readonly setTail: (tail: string | null) => void,
-    private readonly replaceLines?: (lines: string[]) => void,
     private readonly onChange?: (event: PiEvent) => void,
   ) {}
+
+  getBlocks(): readonly TranscriptBlock[] {
+    return this.blocks.filter((block) => this.showThinking || block.kind !== 'thinking');
+  }
+
+  subscribe(listener: (blocks: readonly TranscriptBlock[], active: readonly string[]) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
 
   /**
    * Announce (re)start of the session for the given working directory.
@@ -92,7 +101,6 @@ export class PiConversation {
       this.streams.clear();
       this.blockIndexes.clear();
       this.thinkingSize = 0;
-      this.setTail(null);
       this.refresh();
       this.note(`New pi-gui session for ${directory}.`);
       this.note('The previous conversation was cleared; this tab now talks to a new Pi process.');
@@ -138,39 +146,27 @@ export class PiConversation {
     this.sessionId = null;
   }
 
-  private flattened(): { lines: string[]; kinds: TranscriptBlockKind[] } {
-    const lines: string[] = [];
-    const kinds: TranscriptBlockKind[] = [];
-    for (const block of this.blocks) {
-      if (block.kind === 'thinking' && !this.showThinking) continue;
-      if (lines.length && block.kind !== 'note') { lines.push(''); kinds.push(block.kind); }
-      for (const line of block.lines) { lines.push(line); kinds.push(block.kind); }
-    }
-    return { lines, kinds };
-  }
-
-  renderLines(): string[] { return this.flattened().lines; }
-  lineKinds(lines: string[]): TranscriptBlockKind[] { return this.flattened().kinds.slice(0, lines.length); }
-
   setBlocks(lines: string[]): void {
     this.blocks = lines.map((line): TranscriptBlock => ({
+      id: `n:${this.nextBlockId++}`,
       kind: line.startsWith('You: ') ? 'user' : line.startsWith('Pi: ') ? 'reply' : 'note',
       lines: line.split('\n'),
     }));
     this.blockIndexes.clear();
     this.streams.clear();
     this.thinkingSize = 0;
-    this.setTail(null);
+    this.streamGeneration++;
     this.refresh();
   }
 
-  private refresh(): void { this.replaceLines?.(this.renderLines()); }
+  private refresh(): void {
+    const active = [...this.streams.keys()].map((key) => `stream:${this.streamGeneration}:${key}`);
+    for (const listener of this.listeners) listener(this.getBlocks(), active);
+  }
 
   private addBlock(kind: TranscriptBlockKind, text: string): void {
-    const before = this.renderLines().length;
-    this.blocks.push({ kind, lines: text.split('\n') });
-    const rendered = this.renderLines();
-    if (rendered.length > before) this.appendLines(rendered.slice(before));
+    this.blocks.push({ id: `n:${this.nextBlockId++}`, kind, lines: text.split('\n') });
+    this.refresh();
   }
 
   note(line: string): void { this.addBlock('note', line); }
@@ -217,7 +213,7 @@ export class PiConversation {
       case 'tool-update': this.tool(event.toolCallId, event.toolName, undefined, undefined, event.partialResult); break;
       case 'bash-update': {
         const active = [...this.blocks].reverse().find((block) => block.kind === 'tool' && block.lines[0].startsWith('▶ bash') && block.lines[1] === 'running');
-        const id = active?.id?.slice(5) ?? event.id;
+        const id = active ? active.id.slice('tool:'.length) : event.id;
         const index = this.blockIndexes.get(`tool:${id}`);
         const previous = index === undefined ? '' : this.blocks[index].lines.slice(2).join('\n');
         this.tool(id, 'bash', undefined, undefined, (previous + event.delta).slice(-2048)); break;
@@ -236,8 +232,7 @@ export class PiConversation {
           this.note(`Note: Pi process exited (${detail}).`);
         }
         this.streams.clear();
-        this.setTail(null);
-        this.fail();
+          this.fail();
         break;
       }
       case 'prompt-accepted':
@@ -254,43 +249,43 @@ export class PiConversation {
         this.fail();
         break;
       case 'assistant-delta': {
+        const key = `${event.kind}:${event.index}`;
+        let stream = this.streams.get(key);
+        let delta = event.delta;
         if (event.kind === 'thinking') {
-          if (this.thinkingSize < 1024) {
-            const text = event.delta.slice(0, 1024 - this.thinkingSize);
-            this.thinkingSize += text.length;
-            if (text) this.addBlock('thinking', `Thinking: ${text}`);
-          }
-          break;
+          delta = delta.slice(0, Math.max(0, 1024 - this.thinkingSize));
+          this.thinkingSize += delta.length;
         }
-        const key: string = `${event.kind}:${event.index}`;
-        const block: StreamBlock | undefined = this.streams.get(key);
-        if (block) block.parts.push(event.delta);
-        else this.streams.set(key, { kind: event.kind, index: event.index, parts: [event.delta] });
-        if (event.kind === 'text') {
-          const text: string = [...this.streams.values()].filter((item: StreamBlock): boolean => item.kind === 'text').map((item: StreamBlock): string => item.parts.join('')).join('\n');
-          this.setTail(text ? `Pi: ${text}` : null);
+        if (!delta) break;
+        if (!stream) {
+          stream = { kind: event.kind, index: event.index, parts: [] };
+          this.streams.set(key, stream);
+          this.blocks.push({ id: `stream:${this.streamGeneration}:${key}`, kind: event.kind === 'text' ? 'reply' : 'thinking', lines: [] });
         }
+        stream.parts.push(delta);
+        const block = this.blocks.find((item) => item.id === `stream:${this.streamGeneration}:${key}`);
+        if (block) block.lines = `${event.kind === 'text' ? 'Pi: ' : 'Thinking: '}${stream.parts.join('')}`.split('\n');
+        this.refresh();
         break;
       }
       case 'message-end': {
-        if (event.role === 'user') break; // user prompts are echoed locally on submit
+        if (event.role === 'user') break;
         if (event.role === 'assistant') {
-          // Replace streamed text blocks with the authoritative final message.
-          let streamed: string | null = null;
-          for (const [key, block] of this.streams) {
-            if (block.kind === 'thinking') continue;
-            const text: string = block.parts.join('');
-            streamed = streamed === null ? text : `${streamed}\n${text}`;
-            this.streams.delete(key);
-          }
+          const textStreams = [...this.streams.entries()].filter(([, stream]) => stream.kind === 'text');
+          const streamed = textStreams.map(([, stream]) => stream.parts.join('')).join('\n');
+          const text = event.text || streamed || '';
+          const ids = textStreams.map(([key]) => `stream:${this.streamGeneration}:${key}`);
+          const first = this.blocks.find((block) => block.id === ids[0]);
+          if (first && text) first.lines = `Pi: ${text}`.split('\n');
+          this.blocks = this.blocks.filter((block) => !ids.includes(block.id) || (block === first && !!text));
+          this.blockIndexes.clear();
+          this.blocks.forEach((block, index) => { if (block.kind === 'tool') this.blockIndexes.set(block.id, index); });
           this.streams.clear();
+          this.streamGeneration++;
           this.thinkingSize = 0;
-          this.setTail(null);
-          const text: string = event.text || streamed || '';
-          if (text) this.addBlock('reply', `Pi: ${text}`);
-        } else if (event.text) {
-          this.note(`${event.role}: ${event.text}`);
-        }
+          if (!first && text) this.addBlock('reply', `Pi: ${text}`);
+          else this.refresh();
+        } else if (event.text) this.note(`${event.role}: ${event.text}`);
         break;
       }
       case 'tool-start': this.tool(event.toolCallId, event.toolName, event.args, 'running'); break;

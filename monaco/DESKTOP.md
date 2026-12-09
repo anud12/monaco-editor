@@ -16,7 +16,7 @@ Built-in TUI slash commands such as `/settings` and `/help` are not supported by
 
 ### Transcript blocks
 
-The transcript groups notes, user prompts, thinking, tools and replies into explicit blocks. Non-note blocks have blank separators; explicit `pi-*-line` classes style each kind. Show thinking re-renders captured thinking when toggled. Thinking is capped at 1 KB per message, tool results at 2 KB, and tool arguments at 120 characters.
+The transcript is a scrollable stack of dedicated read-only editors for note, user, thinking, tool and reply blocks. Tool and streaming updates change their own editor; the final reply replaces streamed text. At most 40 editors are kept by merging oldest blocks, protecting in-flight streams; if too many streams are simultaneously active the cap may temporarily be exceeded. The merged editor is recreated when its constituents change. Updates scroll to the bottom only when already within 200 pixels. Show thinking toggles captured thinking editors. Thinking is capped at 1 KB per message, tool results at 2 KB, and tool arguments at 120 characters.
 
 ## Stage 3
 

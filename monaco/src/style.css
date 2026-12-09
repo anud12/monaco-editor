@@ -47,7 +47,13 @@ button:disabled { opacity: .5; cursor: default; }
 .pi-view { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .pi-directory-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-bottom: 1px solid var(--border); }
 .pi-directory { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
-.pi-output { flex: 3; min-height: 0; }
+.pi-output { flex: 3; min-height: 0; display: flex; flex-direction: column; overflow: auto; gap: 4px; }
+.pi-block { flex: none; min-width: 0; border: 1px solid var(--border); }
+.pi-block-tool, .pi-block-user { border-left: 3px solid var(--secondary); }
+.pi-block-thinking { border-left: 3px solid var(--border); opacity: .75; font-style: italic; }
+.pi-block-thinking .monaco-editor { font-style: italic; }
+.pi-block-note { opacity: .7; }
+.pi-block-reply { border-left: 3px solid var(--border); }
 .pi-prompt { flex: 1; min-height: 80px; border-top: 1px solid var(--border); }
 .pi-session-strip, .pi-strip, .pi-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 4px 6px; border-top: 1px solid var(--border); }
 .pi-strip select { min-width: 0; max-width: 240px; color: var(--primary); background: var(--background); border: 1px solid var(--border); border-radius: 3px; padding: 4px; }
@@ -58,11 +64,6 @@ button:disabled { opacity: .5; cursor: default; }
 .pi-dialog-panel:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border: 1px solid var(--secondary); }
 .pi-dialog-panel strong { flex-basis: 100%; }
 .pi-dialog-panel input, .pi-dialog-panel textarea { color: var(--primary); background: var(--background); border: 1px solid var(--border); padding: 4px; }
-.pi-tool-line { color: var(--secondary); }
-.pi-thinking-line { color: var(--primary); font-style: italic; }
-.pi-user-line { color: var(--secondary); font-weight: bold; }
-.pi-reply-line { color: var(--primary); }
-.pi-note-line { color: var(--primary); opacity: .7; }
 .pi-session-name { opacity: .85; }
 .pi-stats, .pi-queue { white-space: nowrap; opacity: .85; }
 .pi-error:not(:empty) { padding: 4px 6px; color: var(--primary); }

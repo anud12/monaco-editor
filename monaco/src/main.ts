@@ -7,9 +7,11 @@ import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
 import { downloadFile, readFiles, type OpenedFile } from './files';
 import { serializeState, type EditorState, type LayoutState } from './state';
 import { getPiBridge, isDesktopMode, PiConversation, PI_STATUS_TEXT } from './pi';
+import type { TranscriptBlock } from './pi';
 import type { PiBridge, PiCommand, PiExtensionRequest, PiExtensionResponse, PiLaunchResult, PiSendResult, ThinkingLevel } from './pi-protocol';
 import './style.css';
 
+(window as unknown as { monaco: typeof monaco }).monaco = monaco;
 document.body.classList.toggle('desktop', __APP_MODE__ === 'desktop');
 
 self.MonacoEnvironment = {
@@ -67,9 +69,7 @@ interface PiTab {
   container: HTMLDivElement;
   directoryElement: HTMLElement;
   folderButton: HTMLButtonElement;
-  outputModel: monaco.editor.ITextModel;
   promptModel: monaco.editor.ITextModel;
-  outputEditor: monaco.editor.IStandaloneCodeEditor;
   promptEditor: monaco.editor.IStandaloneCodeEditor;
   sendButton: HTMLButtonElement;
   statusElement: HTMLElement;
@@ -90,6 +90,7 @@ interface PiTab {
   sessionName: HTMLElement;
   refreshCommands: () => void;
   resetTranscript: (lines: string[]) => void;
+  disposeOutput: () => void;
   statsVersion: number;
   launchVersion: number;
   conversation: PiConversation;
@@ -126,7 +127,7 @@ function syncGroupViews(group: Group): void {
   for (const tab of group.tabs) {
     if (tab.kind === 'pi') {
       tab.container.classList.toggle('hidden-pane', group.active !== tab);
-      if (group.active === tab) { tab.outputEditor.layout(); tab.promptEditor.layout(); }
+      if (group.active === tab) tab.promptEditor.layout();
     }
   }
 }
@@ -552,7 +553,6 @@ function startPiSession(tab: PiTab, directory: string): void {
   tab.sessionId = null;
   tab.conversation.detach();
   tab.directoryElement.textContent = directory;
-  if (previous !== null) tab.outputModel.setValue('');
   tab.conversation.begin(directory, previous !== null);
   updatePiSend(tab);
   const launch = (): void => {
@@ -613,9 +613,8 @@ function disposePiTab(tab: PiTab): void {
   tab.sessionId = null;
   if (bridge && sessionId) void bridge.close(sessionId);
   tab.conversation.detach();
-  tab.outputEditor.dispose();
+  tab.disposeOutput();
   tab.promptEditor.dispose();
-  tab.outputModel.dispose();
   tab.promptModel.dispose();
   tab.container.remove();
 }
@@ -675,52 +674,67 @@ function createPiTab(group: Group, name: string): PiTab {
   dialogPanel.setAttribute('role', 'group'); dialogPanel.setAttribute('aria-label', 'Extension dialog');
   container.append(directoryRow, sessionStrip, panel, strip, errorElement, dialogPanel, outputElement, promptElement, actions);
   group.root.append(container);
-  const outputModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-output/${nextId++}` }));
   const promptModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-prompt/${nextId++}` }));
-  const outputEditor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(outputElement, { model: outputModel, readOnly: true, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', minimap: { enabled: false } });
   const promptEditor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(promptElement, { model: promptModel, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', minimap: { enabled: false } });
   registerGroupActions(promptEditor, (): Group => groups.find((item: Group): boolean => item.tabs.some((entry: Tab): boolean => entry.kind === 'pi' && entry.container === container)) ?? activeGroup);
-  let tail: string | null = null;
-  const committedOutput = (): string => {
-    const current: string = outputModel.getValue();
-    if (tail === null || !current.endsWith(tail)) return current;
-    const prefix: string = current.slice(0, -tail.length);
-    return prefix.endsWith('\n\n') ? prefix.slice(0, -2) : prefix.endsWith('\n') ? prefix.slice(0, -1) : prefix;
+  interface BlockEditor { element: HTMLDivElement; editor: monaco.editor.IStandaloneCodeEditor; model: monaco.editor.ITextModel; }
+  const blockEditors = new Map<string, BlockEditor>();
+  const clearOutput = (): void => {
+    for (const item of blockEditors.values()) { item.editor.dispose(); item.model.dispose(); item.element.remove(); }
+    blockEditors.clear();
   };
-  const decorations = outputEditor.createDecorationsCollection();
-  const renderOutput = (committed: string): void => {
-    outputModel.setValue([committed, tail].filter((part): part is string => part !== null && part !== '').join('\n\n'));
-    const items: monaco.editor.IModelDeltaDecoration[] = [];
-    const kinds = tab.conversation.lineKinds(committed ? committed.split('\n') : []);
-    if (tail) {
-      if (committed) kinds.push('reply');
-      kinds.push(...tail.split('\n').map(() => 'reply' as const));
+  let unsubscribeOutput = (): void => {};
+  const renderBlocks = (source: readonly TranscriptBlock[], active: readonly string[]): void => {
+    if (tab.closing) return;
+    const nearBottom = outputElement.scrollHeight - outputElement.scrollTop - outputElement.clientHeight <= 200;
+    let blocks = [...source];
+    // Limit live Monaco instances to 40 by combining the oldest non-streaming blocks.
+    if (blocks.length > 40) {
+      const mergeCount = blocks.length - 39;
+      const selected = blocks.filter((block) => !active.includes(block.id)).slice(0, mergeCount);
+      if (selected.length > 1) {
+        const ids = new Set(selected.map((block) => block.id));
+        const merged: TranscriptBlock = { id: `merged:${JSON.stringify(selected.map((block) => block.id))}`, kind: selected[0].kind, lines: selected.flatMap((block) => block.lines) };
+        let inserted = false;
+        blocks = blocks.flatMap((block) => {
+          if (!ids.has(block.id)) return [block];
+          if (inserted) return [];
+          inserted = true; return [merged];
+        });
+      }
     }
-    for (let line = 1; line <= kinds.length; line++) {
-      const className = `pi-${kinds[line - 1]}-line`;
-      items.push({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className } });
+    const wanted = new Set(blocks.map((block) => block.id));
+    for (const [id, item] of blockEditors) if (!wanted.has(id)) {
+      item.editor.dispose(); item.model.dispose(); item.element.remove(); blockEditors.delete(id);
     }
-    decorations.set(items);
+    for (const block of blocks) {
+      let item = blockEditors.get(block.id);
+      if (!item) {
+        const element = document.createElement('div');
+        element.className = `pi-block pi-block-${block.kind}`;
+        outputElement.append(element);
+        const model = monaco.editor.createModel('', 'plaintext');
+        const editor = monaco.editor.create(element, { model, readOnly: true, domReadOnly: true, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', minimap: { enabled: false }, glyphMargin: false, lineNumbers: 'off', folding: false, lineDecorationsWidth: 0, lineNumbersMinChars: 0, scrollBeyondLastLine: false, fontSize: 12, lineHeight: 18, scrollbar: { vertical: 'hidden', horizontal: 'hidden', alwaysConsumeMouseWheel: false }, overviewRulerLanes: 0 });
+        item = { element, editor, model }; blockEditors.set(block.id, item);
+        const current = item;
+        editor.onDidContentSizeChange(() => { current.element.style.height = `${Math.max(18, editor.getContentHeight())}px`; editor.layout(); });
+      }
+      const value = block.lines.join('\n');
+      if (item.model.getValue() !== value) item.model.setValue(value);
+      item.element.style.height = `${Math.max(18, item.editor.getContentHeight())}px`;
+      outputElement.append(item.element);
+      item.editor.layout();
+    }
+    if (nearBottom) outputElement.scrollTop = outputElement.scrollHeight;
   };
   const tab: PiTab = {
     kind: 'pi', name, preview: false, container, directoryElement, folderButton,
-    outputModel, promptModel, outputEditor, promptEditor, sendButton, statusElement,
+    promptModel, promptEditor, sendButton, statusElement,
     modelSelect, thinkingSelect, showThinking, exportButton, clearDialogs: () => {}, statsElement, errorElement, queueElement, stopButton, steerButton, followButton, clearButton,
     busy: false, sessionControls: [newButton, resumeButton, forkButton, cloneButton, nameButton, commandsButton], sessionName,
-    refreshCommands: () => {}, resetTranscript: () => {}, statsVersion: 0, launchVersion: 0,
+    refreshCommands: () => {}, resetTranscript: () => {}, disposeOutput: () => { unsubscribeOutput(); clearOutput(); }, statsVersion: 0, launchVersion: 0,
     conversation: new PiConversation(
-      (lines: string[]): void => {
-        const text: string = lines.join('\n');
-        const current: string = committedOutput();
-        renderOutput(current === '' ? text : `${current}\n${text}`);
-      },
       (text: string): void => { statusElement.textContent = text; updatePiSend(tab); },
-      (value: string | null): void => {
-        const current: string = committedOutput();
-        tail = value;
-        renderOutput(current);
-      },
-      (lines: string[]): void => { renderOutput(lines.join('\n')); },
       (event): void => {
         updatePiSend(tab);
         if (event.type === 'agent-settled' && tab.sessionId) {
@@ -737,10 +751,7 @@ function createPiTab(group: Group, name: string): PiTab {
   };
   // Recreate the conversation sink so its internal update indexes match rebuilt history.
   const freshConversation = (): PiConversation => new PiConversation(
-    (lines) => { const current = committedOutput(); renderOutput(current ? `${current}\n${lines.join('\n')}` : lines.join('\n')); },
     (text) => { statusElement.textContent = text; updatePiSend(tab); },
-    (value) => { const current = committedOutput(); tail = value; renderOutput(current); },
-    (lines) => renderOutput(lines.join('\n')),
     (event) => {
       updatePiSend(tab);
       if (event.type === 'agent-settled' && tab.sessionId) { const bridge = getPiBridge(); if (bridge) void refreshPiStats(tab, bridge, tab.sessionId); }
@@ -750,10 +761,12 @@ function createPiTab(group: Group, name: string): PiTab {
       if (event.type === 'session-info-changed') { sessionName.textContent = event.name || '(unnamed)'; tab.refreshCommands(); }
     },
   );
+  unsubscribeOutput = tab.conversation.subscribe(renderBlocks);
   tab.resetTranscript = (lines): void => {
     const bridge = getPiBridge(); const id = tab.sessionId;
-    tab.conversation.detach(); tail = null; outputModel.setValue('');
+    tab.conversation.detach(); unsubscribeOutput(); clearOutput();
     tab.conversation = freshConversation();
+    unsubscribeOutput = tab.conversation.subscribe(renderBlocks);
     tab.conversation.showThinking = showThinking.checked;
     if (bridge && id) tab.conversation.bind(bridge, id);
     tab.conversation.setBlocks(lines);

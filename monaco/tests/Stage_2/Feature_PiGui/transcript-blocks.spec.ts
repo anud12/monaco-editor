@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { sendAndWait, transcript } from './transcript-helpers';
+import { blockCount, blockKinds, blockTexts, sendAndWait, transcript } from './transcript-helpers';
 
 test.skip(process.env.TEST_MODE !== 'desktop', 'Pi sessions require desktop mode.');
 test.beforeAll(async () => { const dir = await mkdtemp(path.join(os.tmpdir(), 'pi-block-sessions-')); process.env.PI_COMMAND = path.resolve('tests/pi-fake.cjs'); process.env.PI_SESSION_DIR = dir; process.env.PI_FAKE_SESSION_DIR = dir; });
@@ -14,6 +14,10 @@ async function start(page: Page): Promise<void> { await page.goto('/'); await pa
 test('orders separated thinking, tool and reply blocks and updates tools in place', async ({ page }) => {
   await start(page); await page.getByLabel('Show thinking').check();
   await sendAndWait(page, 'THINK: blocks'); await sendAndWait(page, 'TOOLS: blocks'); await sendAndWait(page, 'final blocks');
+  const kinds = await blockKinds(page);
+  expect(await blockCount(page)).toBe(kinds.length);
+  expect(kinds.filter((kind) => kind === 'pi-block-tool')).toHaveLength(2);
+  expect(kinds).toContain('pi-block-user'); expect(kinds).toContain('pi-block-reply');
   const out = await transcript(page);
   expect(out).toMatch(/\n\nThinking: private thinking/);
   expect(out).not.toContain('T'.repeat(1100));
@@ -30,15 +34,35 @@ test('orders separated thinking, tool and reply blocks and updates tools in plac
 test('captures hidden thinking and rerenders it on toggle', async ({ page }) => {
   await start(page); await sendAndWait(page, 'THINK: hidden');
   expect(await transcript(page)).not.toContain('Thinking:');
-  await page.getByLabel('Show thinking').check(); expect(await transcript(page)).toContain('Thinking: private thinking');
-  await page.getByLabel('Show thinking').uncheck(); expect(await transcript(page)).not.toContain('Thinking:');
+  await page.getByLabel('Show thinking').check(); expect(await transcript(page)).toContain('Thinking: private thinking'); expect(await blockKinds(page)).toContain('pi-block-thinking');
+  await page.getByLabel('Show thinking').uncheck(); expect(await transcript(page)).not.toContain('Thinking:'); expect(await blockKinds(page)).not.toContain('pi-block-thinking');
 });
 
 test('resume rebuilds history with user and reply lines', async ({ page }) => {
-  await start(page); await page.getByRole('button', { name: 'Resume…' }).click(); await page.getByRole('button', { name: /Named fixture/ }).click();
+  await start(page); await sendAndWait(page, 'old stack'); await page.getByRole('button', { name: 'Resume…' }).click(); await page.getByRole('button', { name: /Named fixture/ }).click();
   await expect(page.locator('.pi-output')).toContainText('Fixture answer');
   const out = await transcript(page);
+  expect(out).not.toContain('old stack');
   expect(out).toContain('You: Fixture first question\n\nPi: Fixture answer\n\nYou: Fixture second question');
   await sendAndWait(page, 'after resume');
-  expect(await transcript(page)).toContain('You: Fixture second question\nSession: Named fixture\n\nYou: after resume\n\nPi: Echo: after resume');
+  expect(await transcript(page)).toContain('You: Fixture second question\n\nYou: after resume\n\nPi: Echo: after resume');
+});
+
+test('streaming reply occupies its editor until authoritative replacement', async ({ page }) => {
+  await start(page);
+  await page.locator('.pi-prompt .view-lines').click(); await page.keyboard.type('SLOW: live'); await page.locator('.pi-send').click();
+  await expect.poll(async () => (await blockTexts(page)).some((text) => text.includes('Pi: Partial response'))).toBe(true);
+  expect(await blockKinds(page)).toContain('pi-block-reply');
+  await expect(page.locator('.pi-status')).toContainText('ready', { timeout: 15000 });
+  expect(await transcript(page)).toContain('Pi: Echo: SLOW: live');
+  expect(await transcript(page)).not.toContain('Partial response');
+});
+
+test('partial tool update changes only its own editor', async ({ page }) => {
+  await start(page); await page.locator('.pi-prompt .view-lines').click(); await page.keyboard.type('PARTIAL: test'); await page.locator('.pi-send').click();
+  await expect.poll(async () => (await blockKinds(page)).includes('pi-block-tool')).toBe(true);
+  const before = await blockTexts(page); const index = (await blockKinds(page)).indexOf('pi-block-tool');
+  await expect.poll(async () => (await blockTexts(page))[index]).toContain('updated progress');
+  const after = await blockTexts(page); expect(after.filter((_, i) => i !== index)).toEqual(before.filter((_, i) => i !== index));
+  await expect(page.locator('.pi-status')).toContainText('ready', { timeout: 15000 });
 });
