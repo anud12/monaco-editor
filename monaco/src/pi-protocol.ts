@@ -13,6 +13,14 @@ export type PromptDisposition = 'started' | 'queued' | 'handled';
 /** Streaming assistant content block kind. */
 export type AssistantDeltaKind = 'text' | 'thinking';
 
+export type PiExtensionRequest =
+  | { requestId: string; method: 'select'; title: string; options: string[]; timeout?: number }
+  | { requestId: string; method: 'confirm'; title: string; message: string; timeout?: number }
+  | { requestId: string; method: 'input'; title: string; placeholder?: string }
+  | { requestId: string; method: 'editor'; title: string; prefill?: string };
+export type PiExtensionResponse = { cancelled: true } | { value: string } | { confirmed: boolean };
+export type PiExportResult = { cancelled: true } | { cancelled: false; path: string };
+
 /** Normalized events delivered to the renderer for one pi-gui session. */
 export type PiEvent =
   | { type: 'queue-update'; steering: string[]; followUp: string[] }
@@ -32,8 +40,10 @@ export type PiEvent =
   | { type: 'prompt-rejected'; prompt: string; error: string }
   | { type: 'assistant-delta'; index: number; kind: AssistantDeltaKind; delta: string }
   | { type: 'message-end'; role: string; text: string }
-  | { type: 'tool-start'; toolName: string; args: string }
-  | { type: 'tool-end'; toolName: string; isError: boolean }
+  | { type: 'tool-start'; toolCallId: string; toolName: string; args: string }
+  | { type: 'tool-end'; toolCallId: string; toolName: string; isError: boolean; result: string }
+  | { type: 'thinking-end'; index: number; content: string }
+  | { type: 'extension-ui-request'; request: PiExtensionRequest }
   | { type: 'agent-started' }
   | { type: 'agent-settled'; aborted: boolean }
   | { type: 'error'; message: string }
@@ -106,6 +116,8 @@ export interface PiBridge {
   setSessionName(sessionId: string, name: string): Promise<PiResult<undefined>>;
   listSessions(sessionId: string): Promise<PiResult<{ sessions: PiSessionSummary[] }>>;
   getCommands(sessionId: string): Promise<PiResult<{ commands: PiCommand[] }>>;
+  extensionResponse(sessionId: string, requestId: string, response: PiExtensionResponse): Promise<PiResult<undefined>>;
+  export(sessionId: string): Promise<PiResult<PiExportResult>>;
   /** Request an orderly shutdown of a session; safe to call for unknown ids. */
   close(sessionId: string): Promise<{ ok: boolean }>;
   /** Native folder picker; resolves to null when the user cancels. */

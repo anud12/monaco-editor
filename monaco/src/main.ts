@@ -7,7 +7,7 @@ import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
 import { downloadFile, readFiles, type OpenedFile } from './files';
 import { serializeState, type EditorState, type LayoutState } from './state';
 import { getPiBridge, isDesktopMode, PiConversation, PI_STATUS_TEXT } from './pi';
-import type { PiBridge, PiCommand, PiLaunchResult, PiSendResult, ThinkingLevel } from './pi-protocol';
+import type { PiBridge, PiCommand, PiExtensionRequest, PiExtensionResponse, PiLaunchResult, PiSendResult, ThinkingLevel } from './pi-protocol';
 import './style.css';
 
 document.body.classList.toggle('desktop', __APP_MODE__ === 'desktop');
@@ -75,6 +75,9 @@ interface PiTab {
   statusElement: HTMLElement;
   modelSelect: HTMLSelectElement;
   thinkingSelect: HTMLSelectElement;
+  showThinking: HTMLInputElement;
+  exportButton: HTMLButtonElement;
+  clearDialogs: () => void;
   statsElement: HTMLElement;
   errorElement: HTMLElement;
   queueElement: HTMLElement;
@@ -482,6 +485,8 @@ function updatePiSend(tab: PiTab): void {
   tab.steerButton.disabled = !active || !tab.conversation.working || promptEmpty || tab.busy;
   tab.followButton.disabled = !active || promptEmpty || tab.busy;
   tab.clearButton.disabled = !active || tab.busy || tab.conversation.steering.length + tab.conversation.followUp.length === 0;
+  tab.showThinking.disabled = !active;
+  tab.exportButton.disabled = !active;
   tab.modelSelect.disabled = !active || tab.busy || tab.modelSelect.options.length === 0;
   tab.thinkingSelect.disabled = !active || tab.busy || tab.thinkingSelect.options.length === 0 || (tab.thinkingSelect.options.length === 1 && tab.thinkingSelect.value === 'off');
   tab.queueElement.textContent = `queue: ${tab.conversation.steering.length} steer · ${tab.conversation.followUp.length} follow-up`;
@@ -535,6 +540,7 @@ function startPiSession(tab: PiTab, directory: string): void {
   const bridge: PiBridge | null = getPiBridge();
   if (!bridge) return;
   const previous: string | null = tab.sessionId;
+  tab.clearDialogs();
   const launchVersion = ++tab.launchVersion;
   ++tab.statsVersion;
   tab.statsElement.textContent = 'tokens: – · cost: – · context: –';
@@ -601,6 +607,7 @@ async function submitPiPrompt(tab: PiTab): Promise<void> {
 
 function disposePiTab(tab: PiTab): void {
   tab.closing = true;
+  tab.clearDialogs();
   const bridge: PiBridge | null = getPiBridge();
   const sessionId: string | null = tab.sessionId;
   tab.sessionId = null;
@@ -634,7 +641,10 @@ function createPiTab(group: Group, name: string): PiTab {
   const thinkingSelect = document.createElement('select'); thinkingSelect.setAttribute('aria-label', 'Thinking level');
   const statsElement = document.createElement('span'); statsElement.className = 'pi-stats';
   statsElement.textContent = 'tokens: – · cost: – · context: –';
-  strip.append('Model', modelSelect, 'Thinking', thinkingSelect, statsElement);
+  const showThinking = document.createElement('input'); showThinking.type = 'checkbox';
+  const thinkingLabel = document.createElement('label'); thinkingLabel.append(showThinking, ' Show thinking');
+  const exportButton = document.createElement('button'); exportButton.type = 'button'; exportButton.textContent = 'Export';
+  strip.append('Model', modelSelect, 'Thinking', thinkingSelect, thinkingLabel, exportButton, statsElement);
   const errorElement = document.createElement('div'); errorElement.className = 'pi-error'; errorElement.setAttribute('role', 'alert');
   const outputElement: HTMLDivElement = document.createElement('div');
   outputElement.className = 'pi-output';
@@ -661,7 +671,9 @@ function createPiTab(group: Group, name: string): PiTab {
   const sessionName = document.createElement('span'); sessionName.className = 'pi-session-name'; sessionName.textContent = '(unnamed)';
   const panel = document.createElement('div'); panel.className = 'pi-session-panel'; panel.hidden = true;
   sessionStrip.append(newButton, resumeButton, forkButton, cloneButton, nameButton, sessionName, commandsButton);
-  container.append(directoryRow, sessionStrip, panel, strip, errorElement, outputElement, promptElement, actions);
+  const dialogPanel = document.createElement('div'); dialogPanel.className = 'pi-dialog-panel'; dialogPanel.hidden = true;
+  dialogPanel.setAttribute('role', 'group'); dialogPanel.setAttribute('aria-label', 'Extension dialog');
+  container.append(directoryRow, sessionStrip, panel, strip, errorElement, dialogPanel, outputElement, promptElement, actions);
   group.root.append(container);
   const outputModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-output/${nextId++}` }));
   const promptModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-prompt/${nextId++}` }));
@@ -675,13 +687,24 @@ function createPiTab(group: Group, name: string): PiTab {
     const prefix: string = current.slice(0, -tail.length);
     return prefix.endsWith('\n') ? prefix.slice(0, -1) : prefix;
   };
+  const decorations = outputEditor.createDecorationsCollection();
   const renderOutput = (committed: string): void => {
     outputModel.setValue([committed, tail].filter((part): part is string => part !== null && part !== '').join('\n'));
+    const items: monaco.editor.IModelDeltaDecoration[] = [];
+    let inTool = false;
+    for (let line = 1; line <= outputModel.getLineCount(); line++) {
+      const text = outputModel.getLineContent(line);
+      if (text.startsWith('▶ ')) inTool = true;
+      else if (/^(You:|Pi:|Thinking:|Note:|Error:)/.test(text)) inTool = false;
+      const className = text.startsWith('Thinking:') ? 'pi-thinking-line' : inTool ? 'pi-tool-line' : '';
+      if (className) items.push({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className } });
+    }
+    decorations.set(items);
   };
   const tab: PiTab = {
     kind: 'pi', name, preview: false, container, directoryElement, folderButton,
     outputModel, promptModel, outputEditor, promptEditor, sendButton, statusElement,
-    modelSelect, thinkingSelect, statsElement, errorElement, queueElement, stopButton, steerButton, followButton, clearButton,
+    modelSelect, thinkingSelect, showThinking, exportButton, clearDialogs: () => {}, statsElement, errorElement, queueElement, stopButton, steerButton, followButton, clearButton,
     busy: false, sessionControls: [newButton, resumeButton, forkButton, cloneButton, nameButton, commandsButton], sessionName,
     refreshCommands: () => {}, resetTranscript: () => {}, statsVersion: 0, launchVersion: 0,
     conversation: new PiConversation(
@@ -702,7 +725,9 @@ function createPiTab(group: Group, name: string): PiTab {
         if (event.type === 'agent-settled' && tab.sessionId) {
           const bridge = getPiBridge(); if (bridge) void refreshPiStats(tab, bridge, tab.sessionId);
         }
-        if (event.type === 'thinking-level-changed') thinkingSelect.value = event.level;
+        if (event.type === 'extension-ui-request') enqueueDialog(event.request);
+      if (event.type === 'exited') { tab.clearDialogs(); tab.sessionId = null; updatePiSend(tab); }
+      if (event.type === 'thinking-level-changed') thinkingSelect.value = event.level;
         if (event.type === 'session-info-changed') { sessionName.textContent = event.name || '(unnamed)'; tab.refreshCommands(); }
       },
     ),
@@ -718,6 +743,8 @@ function createPiTab(group: Group, name: string): PiTab {
     (event) => {
       updatePiSend(tab);
       if (event.type === 'agent-settled' && tab.sessionId) { const bridge = getPiBridge(); if (bridge) void refreshPiStats(tab, bridge, tab.sessionId); }
+      if (event.type === 'extension-ui-request') enqueueDialog(event.request);
+      if (event.type === 'exited') { tab.clearDialogs(); tab.sessionId = null; updatePiSend(tab); }
       if (event.type === 'thinking-level-changed') thinkingSelect.value = event.level;
       if (event.type === 'session-info-changed') { sessionName.textContent = event.name || '(unnamed)'; tab.refreshCommands(); }
     },
@@ -726,10 +753,55 @@ function createPiTab(group: Group, name: string): PiTab {
     const bridge = getPiBridge(); const id = tab.sessionId;
     tab.conversation.detach(); tail = null; outputModel.setValue('');
     tab.conversation = freshConversation();
+    tab.conversation.showThinking = showThinking.checked;
     if (bridge && id) tab.conversation.bind(bridge, id);
     for (const line of lines) tab.conversation.note(line);
     tab.conversation.markReady();
   };
+  const dialogs: PiExtensionRequest[] = [];
+  let answering = false;
+  tab.clearDialogs = (): void => { dialogs.length = 0; answering = false; dialogPanel.hidden = true; dialogPanel.replaceChildren(); };
+  const renderDialog = (): void => {
+    dialogPanel.replaceChildren();
+    const request = dialogs[0]; dialogPanel.hidden = !request;
+    if (!request) return;
+    const title = document.createElement('strong'); title.textContent = request.title; dialogPanel.append(title);
+    const answer = (response: PiExtensionResponse): void => {
+      const bridge = getPiBridge(); const id = tab.sessionId;
+      if (!bridge || !id || !piCurrent(tab, id) || answering) return;
+      answering = true;
+      void bridge.extensionResponse(id, request.requestId, response).then((result) => {
+        if (!piCurrent(tab, id) || dialogs[0] !== request) return;
+        if (!result.ok) { errorElement.textContent = result.error; return; }
+        const value = 'cancelled' in response ? 'cancelled' : 'confirmed' in response ? String(response.confirmed) : response.value;
+        tab.conversation.note(`Dialog answer: ${value}`); dialogs.shift(); renderDialog();
+      }).catch((error: unknown) => { if (piCurrent(tab, id) && dialogs[0] === request) errorElement.textContent = String(error); })
+        .finally(() => { if (piCurrent(tab, id)) answering = false; });
+    };
+    if (request.method === 'select') for (const option of request.options) { const choice = button(option); choice.addEventListener('click', () => answer({ value: option })); dialogPanel.append(choice); }
+    if (request.method === 'confirm') {
+      const message = document.createElement('span'); message.textContent = request.message; dialogPanel.append(message);
+      for (const [label, confirmed] of [['Yes', true], ['No', false]] as const) { const choice = button(label); choice.addEventListener('click', () => answer({ confirmed })); dialogPanel.append(choice); }
+    }
+    if (request.method === 'input' || request.method === 'editor') {
+      const input = request.method === 'editor' ? document.createElement('textarea') : document.createElement('input');
+      input.setAttribute('aria-label', request.title || 'Dialog answer');
+      if (request.method === 'input') input.placeholder = request.placeholder ?? ''; else input.value = request.prefill ?? '';
+      const submit = button('Submit'); submit.addEventListener('click', () => answer({ value: input.value })); dialogPanel.append(input, submit);
+    }
+    const cancel = button('Cancel'); cancel.addEventListener('click', () => answer({ cancelled: true })); dialogPanel.append(cancel);
+  };
+  const enqueueDialog = (request: PiExtensionRequest): void => { if (tab.closing || !tab.sessionId) return; dialogs.push(request); if (dialogs.length === 1) renderDialog(); };
+  showThinking.addEventListener('change', () => { if (!tab.closing && tab.sessionId) tab.conversation.showThinking = showThinking.checked; });
+  exportButton.addEventListener('click', () => {
+    const bridge = getPiBridge(); const id = tab.sessionId;
+    if (!bridge || !id || !piCurrent(tab, id)) return;
+    void bridge.export(id).then((result) => {
+      if (!piCurrent(tab, id)) return;
+      if (!result.ok) tab.conversation.note(`Error: ${result.error}`);
+      else if (!result.data.cancelled) tab.conversation.note(`Exported: ${result.data.path}`);
+    }).catch((error: unknown) => { if (piCurrent(tab, id)) tab.conversation.note(`Error: ${String(error)}`); });
+  });
   let commands: PiCommand[] = []; let commandVersion = 0;
   let renderCommandPanel: (() => void) | null = null;
   tab.refreshCommands = (): void => {
@@ -759,7 +831,11 @@ function createPiTab(group: Group, name: string): PiTab {
       if (!history.ok) { showError(`History: ${history.error}`); return; }
       const lines = history.data.messages.flatMap((message): string[] => {
         const role = message['role']; const content = message['content'];
-        const text = typeof content === 'string' ? content : Array.isArray(content) ? content.flatMap((block: unknown): string[] => typeof block === 'object' && block !== null && 'type' in block && block.type === 'text' && 'text' in block && typeof block.text === 'string' ? [block.text] : []).join('') : '';
+        const text = typeof content === 'string' ? content : Array.isArray(content) ? content.flatMap((block: unknown): string[] => {
+          if (typeof block !== 'object' || block === null || !('type' in block)) return [];
+          if (block.type === 'image') return ['[image]'];
+          return block.type === 'text' && 'text' in block && typeof block.text === 'string' ? [block.text] : [];
+        }).join('') : '';
         const label = role === 'user' ? 'You' : role === 'assistant' ? 'Pi' : role === 'toolResult' || role === 'tool' ? 'Tool' : '';
         return label && text ? [`${label}: ${text}`] : [];
       });

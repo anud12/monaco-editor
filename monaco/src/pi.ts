@@ -33,7 +33,7 @@ export const PI_STATUS_TEXT: Record<PiStatus, string> = {
   launching: 'Starting Piâ€¦',
   ready: 'Pi is ready.',
   working: 'Pi is working. Sending is disabled until it finishes.',
-  stopping: 'stopping…',
+  stopping: 'stoppingï¿½',
   error: 'The last Pi operation failed. See the output above.',
 };
 
@@ -61,7 +61,9 @@ export class PiConversation {
   private sessionId: string | null = null;
   private lines: string[] = [];
   private updates = new Map<string, number>();
-  private bash = new Map<string, string>();
+  showThinking = false;
+  private tools = new Map<string, { name: string; args: string; status: string; result: string }>();
+  private thinkingSize = 0;
   private streams = new Map<string, StreamBlock>();
 
   constructor(
@@ -81,7 +83,8 @@ export class PiConversation {
       this.lines = [];
       this.streams.clear();
       this.updates.clear();
-      this.bash.clear();
+      this.tools.clear();
+      this.thinkingSize = 0;
       this.setTail(null);
       this.note(`New pi-gui session for ${directory}.`);
       this.note('The previous conversation was cleared; this tab now talks to a new Pi process.');
@@ -148,6 +151,15 @@ export class PiConversation {
     else { this.lines[index] = line; this.replaceLines?.(this.lines); }
   }
 
+  private tool(id: string, name: string, args?: string, status?: string, result?: string): void {
+    const block = this.tools.get(id) ?? { name, args: '', status: 'running', result: '' };
+    if (args !== undefined) block.args = args.slice(0, 120);
+    if (status !== undefined) block.status = status;
+    if (result !== undefined) block.result = result.slice(0, 2048);
+    this.tools.set(id, block);
+    this.updateLine(`tool:${id}`, `â–¶ ${block.name}${block.args ? ` ${block.args}` : ''}\n${block.status}${block.result ? `\n${block.result}` : ''}`);
+  }
+
   private fail(): void {
     this.aborting = false;
     this.working = false;
@@ -161,9 +173,14 @@ export class PiConversation {
       case 'retry-start': this.note(`Retry ${event.attempt}/${event.maxAttempts}: ${event.errorMessage}`); break;
       case 'retry-end': this.note(`Retry ${event.success ? 'succeeded' : 'failed'} (attempt ${event.attempt})${event.finalError ? `: ${event.finalError}` : ''}`); break;
       case 'compaction-start': this.note(`Compaction started: ${event.reason}`); break;
-      case 'compaction-end': this.note(`Compaction ${event.aborted ? 'aborted' : event.errorMessage ? 'failed' : 'finished'}: ${event.reason}${event.summary ? ` — ${event.summary}` : ''}${event.tokensBefore !== undefined ? ` · ${event.tokensBefore} tokens before` : ''}${event.estimatedTokensAfter !== undefined ? ` · ${event.estimatedTokensAfter} tokens after` : ''}${event.errorMessage ? ` · ${event.errorMessage}` : ''}${event.willRetry ? ' · will retry' : ''}`); break;
-      case 'tool-update': this.updateLine(`tool:${event.toolCallId}`, `Tool: ${event.toolName} ${event.partialResult.slice(0, 200)}`); break;
-      case 'bash-update': { const text = ((this.bash.get(event.id) ?? '') + event.delta).slice(-200); this.bash.set(event.id, text); this.updateLine(`bash:${event.id}`, `Bash: …${text}`); break; }
+      case 'compaction-end': this.note(`Compaction ${event.aborted ? 'aborted' : event.errorMessage ? 'failed' : 'finished'}: ${event.reason}${event.summary ? ` ï¿½ ${event.summary}` : ''}${event.tokensBefore !== undefined ? ` ï¿½ ${event.tokensBefore} tokens before` : ''}${event.estimatedTokensAfter !== undefined ? ` ï¿½ ${event.estimatedTokensAfter} tokens after` : ''}${event.errorMessage ? ` ï¿½ ${event.errorMessage}` : ''}${event.willRetry ? ' ï¿½ will retry' : ''}`); break;
+      case 'tool-update': this.tool(event.toolCallId, event.toolName, undefined, undefined, event.partialResult); break;
+      case 'bash-update': {
+        const active = [...this.tools.entries()].reverse().find(([, block]) => block.name === 'bash' && block.status === 'running');
+        const id = active?.[0] ?? event.id;
+        const previous = this.tools.get(id)?.result ?? '';
+        this.tool(id, 'bash', undefined, undefined, (previous + event.delta).slice(-2048)); break;
+      }
       case 'thinking-level-changed': this.note(`Thinking level: ${event.level}`); break;
       case 'session-info-changed': this.note(`Session: ${event.name ?? '(unnamed)'}`); break;
       case 'launch-failed':
@@ -196,6 +213,14 @@ export class PiConversation {
         this.fail();
         break;
       case 'assistant-delta': {
+        if (event.kind === 'thinking') {
+          if (this.showThinking && this.thinkingSize < 1024) {
+            const text = event.delta.slice(0, 1024 - this.thinkingSize);
+            this.thinkingSize += text.length;
+            if (text) this.note(`Thinking: ${text}`);
+          }
+          break;
+        }
         const key: string = `${event.kind}:${event.index}`;
         const block: StreamBlock | undefined = this.streams.get(key);
         if (block) block.parts.push(event.delta);
@@ -218,6 +243,7 @@ export class PiConversation {
             this.streams.delete(key);
           }
           this.streams.clear();
+          this.thinkingSize = 0;
           this.setTail(null);
           const text: string = event.text || streamed || '';
           if (text) this.note(`Pi: ${text}`);
@@ -226,14 +252,8 @@ export class PiConversation {
         }
         break;
       }
-      case 'tool-start': {
-        const args: string = event.args.length > 200 ? `${event.args.slice(0, 200)}â€¦` : event.args;
-        this.note(`Tool: ${event.toolName}${args ? ` ${args}` : ''}`);
-        break;
-      }
-      case 'tool-end':
-        this.note(`Tool: ${event.toolName} finished${event.isError ? ' with an error' : ''}.`);
-        break;
+      case 'tool-start': this.tool(event.toolCallId, event.toolName, event.args, 'running'); break;
+      case 'tool-end': this.tool(event.toolCallId, event.toolName, undefined, event.isError ? 'error' : 'done', event.result); break;
       case 'agent-started':
         break;
       case 'agent-settled':

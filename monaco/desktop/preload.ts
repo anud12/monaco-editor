@@ -32,6 +32,8 @@ const bridge: PiBridge = {
   setSessionName: (sessionId, name) => ipcRenderer.invoke('pi:setSessionName', sessionId, name) as ReturnType<PiBridge['setSessionName']>,
   listSessions: (sessionId) => ipcRenderer.invoke('pi:listSessions', sessionId) as ReturnType<PiBridge['listSessions']>,
   getCommands: (sessionId) => ipcRenderer.invoke('pi:getCommands', sessionId) as ReturnType<PiBridge['getCommands']>,
+  extensionResponse: (sessionId, requestId, response) => ipcRenderer.invoke('pi:extensionResponse', sessionId, requestId, response) as ReturnType<PiBridge['extensionResponse']>,
+  export: (sessionId) => ipcRenderer.invoke('pi:export', sessionId) as ReturnType<PiBridge['export']>,
   close(sessionId: string): Promise<{ ok: boolean }> {
     return ipcRenderer.invoke('pi:close', sessionId) as Promise<{ ok: boolean }>;
   },

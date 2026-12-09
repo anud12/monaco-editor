@@ -13,7 +13,8 @@ ${name ? `${JSON.stringify({ type: 'session_info', name })}
 }
 function append(message) { messages.push(message); const entry = { type: 'message', id: `entry-${++serial}`, message }; entries.push(entry); emit({ type: 'entry_appended', entry }); }
 let buffer = '';
-let cancelled = false;
+const dialogs = new Map();
+let dialogSerial = 0;
 let streaming = false;
 let timer;
 let steering = [];
@@ -32,13 +33,13 @@ function settled() {
   const next = followUp.shift();
   if (next !== undefined) { queue(); start(next); }
 }
-function finish(prompt) {
-  const text = `Echo: ${prompt} cwd: ${process.cwd()}`;
+function finish(prompt, answer) {
+  const text = answer === undefined ? `Echo: ${prompt} cwd: ${process.cwd()}` : answer;
   emit({ type: 'turn_start' });
   emit({ type: 'message_start', message: { role: 'user', content: prompt } });
   emit({ type: 'message_end', message: { role: 'user', content: prompt } });
   emit({ type: 'message_start', message: { role: 'assistant' } });
-  for (const delta of [`Echo: ${prompt} `, '', `cwd: ${process.cwd()}`]) emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta } });
+  for (const delta of [text]) emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta } });
   emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } });
   append({ role: 'user', content: prompt }); append({ role: 'assistant', content: [{ type: 'text', text }] });
   settled();
@@ -53,16 +54,33 @@ function start(prompt) {
     emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 1, delta: 'private thinking' } });
     timer = setTimeout(() => { const text = `Echo: ${prompt} cwd: ${process.cwd()}`; emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } }); append({ role: 'user', content: prompt }); append({ role: 'assistant', content: [{ type: 'text', text }] }); settled(); }, prompt.startsWith('SLOW: QUEUE') ? 5000 : 1500); return;
   }
-  if (prompt.startsWith('UI:')) { emit({ type: 'extension_ui_request', id: 'ui-1', method: 'confirm', title: 'Allow dangerous command?' }); timer = setTimeout(() => { emit({ type: 'extension_ui_request', id: 'ui-2', method: 'notify', message: 'Command blocked by user' }); void cancelled; finish(prompt); }, 300); return; }
+  if (prompt.startsWith('UI:')) {
+    const run = { prompt, answers: [], pending: prompt.startsWith('UI:BLOCK') ? 2 : 1 };
+    const request = () => { const id = `ui-${++dialogSerial}`; dialogs.set(id, run); emit({ type: 'extension_ui_request', id, method: 'select', title: 'Allow dangerous command?', options: ['Allow', 'Deny'] }); };
+    request(); if (run.pending === 2) request(); return;
+  }
+  if (prompt.startsWith('THINK:')) {
+    emit({ type: 'message_start', message: { role: 'assistant' } });
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 1, delta: 'private thinking ' + 'T'.repeat(800) } });
+    timer = setTimeout(() => { emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 1, delta: 'T'.repeat(800) } }); finish(prompt); }, 500); return;
+  }
   if (prompt.startsWith('RETRY:')) { emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage: 'temporary failure' }); emit({ type: 'auto_retry_end', success: true, attempt: 2 }); }
   compacted = prompt.startsWith('COMPACT:');
   if (compacted) { emit({ type: 'compaction_start', reason: 'threshold' }); emit({ type: 'compaction_end', reason: 'threshold', result: { summary: 'summary', tokensBefore: 100, estimatedTokensAfter: 20 }, aborted: false, willRetry: false }); }
-  if (prompt.startsWith('TOOLS:')) { emit({ type: 'tool_execution_start', toolCallId: 'tool-1', toolName: 'fake', args: {} }); emit({ type: 'tool_execution_update', toolCallId: 'tool-1', toolName: 'fake', partialResult: { content: [{ type: 'text', text: 'progress' }] } }); emit({ type: 'tool_execution_end', toolCallId: 'tool-1', toolName: 'fake', isError: false }); }
+  if (prompt.startsWith('TOOLS:')) {
+    for (const [toolCallId, toolName, isError] of [['tool-1', 'bash', false], ['tool-2', 'fake', true]]) {
+      const args = { command: 'example' };
+      emit({ type: 'tool_execution_start', toolCallId, toolName, args });
+      emit({ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: { content: [{ type: 'text', text: 'progress' }] } });
+      if (toolName === 'bash') emit({ type: 'bash_execution_update', id: 'bash-1', delta: 'bash progress' });
+      emit({ type: 'tool_execution_end', toolCallId, toolName, isError, result: { content: [{ type: 'text', text: 'result ' + 'R'.repeat(3000) }] } });
+    }
+  }
   if (prompt.startsWith('BASH:')) { emit({ type: 'bash_execution_update', id: 'bash-1', delta: 'first ' }); emit({ type: 'bash_execution_update', id: 'bash-1', delta: 'second' }); }
   finish(prompt);
 }
 function handle(record) {
-  if (record.type === 'extension_ui_response') { cancelled = record.id === 'ui-1' && record.cancelled === true; return; }
+  if (record.type === 'extension_ui_response') { const run = dialogs.get(record.id); if (run === undefined) return; dialogs.delete(record.id); run.answers.push(record.cancelled ? 'Cancelled dialog.' : `Answered: ${record.value ?? (record.confirmed ? 'Yes' : 'No')}`); if (--run.pending === 0) finish(run.prompt, run.answers.join('; ')); return; }
   if (record.type === 'prompt') { if (record.message.startsWith('REJECT:')) { emit({ id: record.id, type: 'response', command: 'prompt', success: false, error: 'The model provider rejected the request.' }); return; } response(record, { disposition: 'started' }); start(record.message); return; }
   if (record.type === 'abort') { clearTimeout(timer); streaming = false; emit({ type: 'agent_settled', aborted: true }); response(record); return; }
   if (record.type === 'steer' || record.type === 'follow_up') { (record.type === 'steer' ? steering : followUp).push(record.message); response(record, { disposition: 'queued' }); queue(); if (!streaming && record.type === 'follow_up') { const next = followUp.shift(); queue(); start(next); } return; }

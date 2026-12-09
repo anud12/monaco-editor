@@ -1,9 +1,10 @@
 import { app, BrowserWindow, dialog, Menu, ipcMain, session, shell } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync, readdirSync, lstatSync, readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { PiEvent, PiSessionSummary, ThinkingLevel } from '../src/pi-protocol.js';
+import type { PiEvent, PiExtensionRequest, PiSessionSummary, ThinkingLevel } from '../src/pi-protocol.js';
 
 interface PiSession {
   id: string;
@@ -14,6 +15,7 @@ interface PiSession {
   stderr: string;
   requests: Map<string, { kind: string; prompt?: string; resolve?: (result: RpcResult) => void; timer?: ReturnType<typeof setTimeout>; generation: number }>;
   generation: number;
+  dialogs: Map<string, PiExtensionRequest>;
   bashOutput: string;
   /** True while a run is active (prompt accepted through agent_settled). */
   busy: boolean;
@@ -103,6 +105,7 @@ function extractMessageText(content: unknown): string {
       if (typeof block === 'object' && block !== null) {
         const record = block as { type?: unknown; text?: unknown };
         if (record.type === 'text' && typeof record.text === 'string') parts.push(record.text);
+        else if (record.type === 'image') parts.push('[image]');
       }
     }
     return parts.join('');
@@ -148,9 +151,16 @@ function handlePiRecord(session: PiSession, record: Record<string, unknown>, sen
     const name: string = typeof method === 'string' && method.length > 0 ? method : 'unknown';
     const title: unknown = record['title'];
     if (name === 'select' || name === 'confirm' || name === 'input' || name === 'editor') {
-      // pi-gui cannot answer interactive extension dialogs; cancel them so Pi never blocks.
-      if (typeof id === 'string') writePiCommand(session, `${JSON.stringify({ type: 'extension_ui_response', id, cancelled: true })}\n`);
-      sendEvent({ type: 'extension-ui', method: name, message: typeof title === 'string' ? title : null, interactive: true });
+      if (typeof id !== 'string' || !id || session.dialogs.has(id)) return;
+      const base = { requestId: id, title: typeof title === 'string' ? title : '' };
+      let request: PiExtensionRequest;
+      if (name === 'select') request = { ...base, method: 'select', options: Array.isArray(record['options']) ? record['options'].filter((v: unknown): v is string => typeof v === 'string') : [], ...(typeof record['timeout'] === 'number' ? { timeout: record['timeout'] } : {}) };
+      else if (name === 'confirm') request = { ...base, method: 'confirm', message: typeof record['message'] === 'string' ? record['message'] : '', ...(typeof record['timeout'] === 'number' ? { timeout: record['timeout'] } : {}) };
+      else if (name === 'input') request = { ...base, method: 'input', ...(typeof record['placeholder'] === 'string' ? { placeholder: record['placeholder'] } : {}) };
+      else request = { ...base, method: 'editor', ...(typeof record['prefill'] === 'string' ? { prefill: record['prefill'] } : {}) };
+      if (session.closing) { writePiCommand(session, `${JSON.stringify({ type: 'extension_ui_response', id, cancelled: true })}\n`); return; }
+      session.dialogs.set(id, request);
+      sendEvent({ type: 'extension-ui-request', request });
       return;
     }
     let message: string | null = null;
@@ -170,7 +180,7 @@ function handlePiRecord(session: PiSession, record: Record<string, unknown>, sen
     case 'tool_execution_update': {
       if (typeof record['toolCallId'] !== 'string' || typeof record['toolName'] !== 'string') return;
       const partial = record['partialResult'];
-      sendEvent({ type: 'tool-update', toolCallId: record['toolCallId'], toolName: record['toolName'], partialResult: isRecord(partial) ? extractMessageText(partial['content']).slice(0, 200) : '' }); return;
+      sendEvent({ type: 'tool-update', toolCallId: record['toolCallId'], toolName: record['toolName'], partialResult: isRecord(partial) ? extractMessageText(partial['content']).slice(0, 2048) : '' }); return;
     }
     case 'auto_retry_start':
       sendEvent({ type: 'retry-start', attempt: typeof record['attempt'] === 'number' ? record['attempt'] : 0, maxAttempts: typeof record['maxAttempts'] === 'number' ? record['maxAttempts'] : 0, delayMs: typeof record['delayMs'] === 'number' ? record['delayMs'] : 0, errorMessage: typeof record['errorMessage'] === 'string' ? record['errorMessage'] : '' }); return;
@@ -200,8 +210,10 @@ function handlePiRecord(session: PiSession, record: Record<string, unknown>, sen
           type: 'assistant-delta',
           index: typeof update['contentIndex'] === 'number' ? update['contentIndex'] : 0,
           kind: update['type'] === 'text_delta' ? 'text' : 'thinking',
-          delta: update['delta'],
+          delta: update['type'] === 'thinking_delta' ? update['delta'].slice(0, 1024) : update['delta'],
         });
+      } else if (update['type'] === 'thinking_end') {
+        sendEvent({ type: 'thinking-end', index: typeof update['contentIndex'] === 'number' ? update['contentIndex'] : 0, content: typeof update['content'] === 'string' ? update['content'].slice(0, 1024) : '' });
       }
       return;
     }
@@ -217,15 +229,16 @@ function handlePiRecord(session: PiSession, record: Record<string, unknown>, sen
     }
     case 'tool_execution_start': {
       const toolName: unknown = record['toolName'];
-      if (typeof toolName !== 'string') return;
+      if (typeof toolName !== 'string' || typeof record['toolCallId'] !== 'string') return;
       const args: unknown = record['args'];
-      sendEvent({ type: 'tool-start', toolName, args: args === undefined || args === null ? '' : JSON.stringify(args) });
+      sendEvent({ type: 'tool-start', toolCallId: record['toolCallId'], toolName, args: args === undefined || args === null ? '' : JSON.stringify(args).slice(0, 120) });
       return;
     }
     case 'tool_execution_end': {
       const toolName: unknown = record['toolName'];
-      if (typeof toolName !== 'string') return;
-      sendEvent({ type: 'tool-end', toolName, isError: record['isError'] === true });
+      if (typeof toolName !== 'string' || typeof record['toolCallId'] !== 'string') return;
+      const result = record['result'];
+      sendEvent({ type: 'tool-end', toolCallId: record['toolCallId'], toolName, isError: record['isError'] === true, result: isRecord(result) ? extractMessageText(result['content']).slice(0, 2048) : '' });
       return;
     }
     case 'agent_start':
@@ -298,6 +311,8 @@ function awaitPiStartup(child: ChildProcessWithoutNullStreams, getStderr: () => 
 function closePiSession(session: PiSession): void {
   if (session.closing) return;
   session.closing = true;
+  for (const id of session.dialogs.keys()) writePiCommand(session, `${JSON.stringify({ type: 'extension_ui_response', id, cancelled: true })}\n`);
+  session.dialogs.clear();
   failRequests(session, 'The Pi session is shutting down.');
   try {
     session.process.stdin.end(); // request orderly shutdown per the Pi RPC docs
@@ -329,7 +344,7 @@ ipcMain.handle('pi:launch', (event: Electron.IpcMainInvokeEvent, directory: unkn
   }
   const id: string = `pi-${++nextPiId}`;
   const session: PiSession = {
-    id, window, process: child, cwd, buffer: '', stderr: '', requests: new Map(), generation: 0, bashOutput: '',
+    id, window, process: child, cwd, buffer: '', stderr: '', requests: new Map(), generation: 0, dialogs: new Map(), bashOutput: '',
     busy: false, writeQueue: [], writeBlocked: false, closing: false, terminalSent: false, nextRequest: 0,
   };
   let stderrTail: string = '';
@@ -341,6 +356,7 @@ ipcMain.handle('pi:launch', (event: Electron.IpcMainInvokeEvent, directory: unkn
     stderrTail = `${stderrTail}${chunk.toString('utf8')}`.slice(-4096);
   });
   child.on('exit', (code: number | null, signal: string | null): void => {
+    session.dialogs.clear();
     failRequests(session, 'The Pi session exited.');
     const wasRegistered: boolean = piSessions.delete(session.id);
     publishPiSessionCount();
@@ -429,6 +445,68 @@ for (const [channel, kind] of Object.entries(commands)) {
     });
   });
 }
+
+ipcMain.handle('pi:extensionResponse', (event: Electron.IpcMainInvokeEvent, id: unknown, requestId: unknown, response: unknown): RpcResult => {
+  const owner = typeof id === 'string' ? piSessions.get(id) : undefined;
+  if (!owner || owner.window.webContents !== event.sender || owner.closing) return { ok: false, error: 'No active Pi session for this tab.' };
+  const request = typeof requestId === 'string' ? owner.dialogs.get(requestId) : undefined;
+  if (!request || !isRecord(response)) return { ok: false, error: 'Unknown dialog or invalid response.' };
+  const valid = Object.keys(response).length === 1 && (response['cancelled'] === true || (request.method === 'confirm' && typeof response['confirmed'] === 'boolean') || ((request.method === 'select' || request.method === 'input' || request.method === 'editor') && typeof response['value'] === 'string' && (request.method !== 'select' || request.options.includes(response['value']))));
+  if (!valid) return { ok: false, error: 'Invalid dialog response.' };
+  owner.dialogs.delete(request.requestId);
+  writePiCommand(owner, `${JSON.stringify({ type: 'extension_ui_response', id: request.requestId, ...response })}\n`);
+  return { ok: true, data: undefined };
+});
+
+function exportRpc(session: PiSession, kind: string): Promise<RpcResult> {
+  if (session.closing) return Promise.resolve({ ok: false, error: 'The Pi session is shutting down.' });
+  const id = `req-${session.nextRequest++}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { session.requests.delete(id); resolve({ ok: false, error: 'Pi command timed out.' }); }, 10000);
+    session.requests.set(id, { kind, resolve, timer, generation: session.generation });
+    writePiCommand(session, `${JSON.stringify({ id, type: kind })}\n`);
+  });
+}
+
+function markdownContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.flatMap((block: unknown): string[] => {
+    if (!isRecord(block)) return [];
+    if (block['type'] === 'text' && typeof block['text'] === 'string') return [block['text']];
+    if (block['type'] === 'image') return ['[image]'];
+    if (block['type'] === 'toolCall') return [`Tool call: ${typeof block['name'] === 'string' ? block['name'] : 'tool'} ${JSON.stringify(block['arguments'] ?? {})}`];
+    return [];
+  }).join('\n');
+}
+
+ipcMain.handle('pi:export', async (event: Electron.IpcMainInvokeEvent, id: unknown): Promise<RpcResult> => {
+  const owner = typeof id === 'string' ? piSessions.get(id) : undefined;
+  if (!owner || owner.window.webContents !== event.sender || owner.closing) return { ok: false, error: 'No active Pi session for this tab.' };
+  const [entries, state] = await Promise.all([exportRpc(owner, 'get_entries'), exportRpc(owner, 'get_state')]);
+  if (!entries.ok) return entries;
+  if (!state.ok) return state;
+  if (!isRecord(entries.data) || !Array.isArray(entries.data['entries']) || !isRecord(state.data)) return { ok: false, error: 'Invalid session data from Pi.' };
+  const name = typeof state.data['sessionName'] === 'string' && state.data['sessionName'].trim() ? state.data['sessionName'] : typeof state.data['sessionId'] === 'string' ? state.data['sessionId'] : owner.id;
+  const blocks = [`# ${name.replace(/[\r\n]+/g, ' ')}`];
+  for (const entry of entries.data['entries']) {
+    if (!isRecord(entry) || entry['type'] !== 'message' || !isRecord(entry['message'])) continue;
+    const message = entry['message'];
+    const role = message['role'];
+    const label = role === 'user' ? 'You' : role === 'assistant' ? 'Pi' : role === 'toolResult' || role === 'tool' ? 'Tool' : '';
+    if (label) { const text = markdownContent(message['content']); if (text) blocks.push(`## ${label}\n\n${text}`); }
+  }
+  try {
+    if (owner.closing || owner.window.isDestroyed()) return { ok: false, error: 'The Pi session is shutting down.' };
+    const forced = process.env.DESKTOP_TEST === '1' ? process.env.PI_FAKE_EXPORT_FILE : undefined;
+    const safeName = Array.from(name, (character) => character.charCodeAt(0) < 32 ? '_' : character).join('').replace(/[<>:"/\\|?*]/g, '_').replace(/[. ]+$/g, '').slice(0, 120) || owner.id;
+    const selected = forced ? { canceled: false, filePath: forced } : await dialog.showSaveDialog(owner.window, { defaultPath: `${safeName}.md`, filters: [{ name: 'Markdown', extensions: ['md'] }] });
+    if (selected.canceled || !selected.filePath) return { ok: true, data: { cancelled: true } };
+    if (owner.closing || owner.window.isDestroyed()) return { ok: false, error: 'The Pi session is shutting down.' };
+    await writeFile(selected.filePath, `${blocks.join('\n\n')}\n`, 'utf8');
+    return { ok: true, data: { cancelled: false, path: selected.filePath } };
+  } catch (error) { return { ok: false, error: `Cannot export session: ${errorMessage(error)}` }; }
+});
 
 ipcMain.handle('pi:listSessions', (event: Electron.IpcMainInvokeEvent, id: unknown): { ok: true; data: { sessions: PiSessionSummary[] } } | { ok: false; error: string } => {
   const owner = typeof id === 'string' ? piSessions.get(id) : undefined;
@@ -533,8 +611,6 @@ void app.whenReady().then((): void => {
   app.on('activate', (): void => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('before-quit', () => {
-  for (const session of piSessions.values()) {
-    try { session.process.kill(); } catch { /* already gone */ }
-  }
+  for (const session of piSessions.values()) closePiSession(session);
 });
 app.on('window-all-closed', (): void => { if (process.platform !== 'darwin') app.quit(); });

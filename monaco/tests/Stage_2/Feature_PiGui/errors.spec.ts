@@ -34,13 +34,15 @@ test('retains a rejected prompt and permits retry', async ({ page }) => {
 test('reports a crash and allows a fresh session', async ({ page }) => {
   await page.goto('/'); await start(page); await send(page, 'CRASH: test');
   await expect(page.locator('.pi-view:visible .pi-output')).toContainText('exited unexpectedly (code 3)');
+  await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeDisabled();
+  await expect(page.getByLabel('Show thinking')).toBeDisabled();
+  await expect(page.locator('.pi-view:visible').getByRole('button', { name: 'New', exact: true })).toBeDisabled();
   await start(page); await send(page, 'fresh');
   await expect(page.locator('.pi-view:visible .pi-output')).toContainText('Pi: Echo: fresh');
 });
-test('reports cancelled interactive requests and notifications', async ({ page }) => {
+test('allows cancelling interactive requests', async ({ page }) => {
   await page.goto('/'); await start(page); await send(page, 'UI: test');
-  const output = page.locator('.pi-view:visible .pi-output');
-  await expect(output).toContainText('Allow dangerous command?');
-  await expect(output).toContainText('interactive request cancelled');
-  await expect(output).toContainText('Command blocked by user');
+  await expect(page.getByLabel('Extension dialog')).toContainText('Allow dangerous command?');
+  await page.getByLabel('Extension dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('.pi-view:visible .pi-output')).toContainText('Cancelled dialog.');
 });
