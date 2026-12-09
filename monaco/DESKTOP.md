@@ -14,6 +14,8 @@ Send starts a run; Stop requests an abort and waits for idle. During a run, Stee
 
 Built-in TUI slash commands such as `/settings` and `/help` are not supported by RPC mode; they do not open the terminal UI in pi-gui.
 
+Drag the horizontal handle above the prompt upward or downward to resize the editor, or focus it and use the arrow keys (24 pixels per step; Enter or Escape leaves the handle). The prompt is clamped to at least 60 pixels and at most 75% of the pi view height; a view resize re-clamps the chosen height. This size is only retained for the lifetime of the tab and is not persisted.
+
 ### Transcript blocks
 
 The transcript is a scrollable stack of dedicated read-only editors for note, user, thinking, tool and reply blocks. Tool and streaming updates change their own editor; the final reply replaces streamed text. At most 40 editors are kept by merging oldest blocks, protecting in-flight streams; if too many streams are simultaneously active the cap may temporarily be exceeded. The merged editor is recreated when its constituents change. The transcript follows updates while sticky: scrolling within 8 pixels of the bottom enables following, and updates also follow when within 200 pixels before rendering. Each deferred follow frame stops chasing if the raw distance exceeds 200 pixels. Scrolling further up pauses following; returning to the bottom resumes it. Rebuilding the transcript resets following and scrolls to the bottom. Show thinking toggles captured thinking editors. Thinking is capped at 1 KB per message, tool results at 2 KB, and tool arguments at 120 characters.

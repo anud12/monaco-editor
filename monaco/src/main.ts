@@ -649,6 +649,12 @@ function createPiTab(group: Group, name: string): PiTab {
   outputElement.className = 'pi-output';
   const promptElement: HTMLDivElement = document.createElement('div');
   promptElement.className = 'pi-prompt';
+  const promptResize: HTMLDivElement = document.createElement('div');
+  promptResize.className = 'pi-prompt-resize';
+  promptResize.tabIndex = 0;
+  promptResize.setAttribute('role', 'separator');
+  promptResize.setAttribute('aria-orientation', 'horizontal');
+  promptResize.setAttribute('aria-label', 'Resize prompt height');
   const actions: HTMLDivElement = document.createElement('div');
   actions.className = 'pi-actions';
   const sendButton: HTMLButtonElement = document.createElement('button');
@@ -672,10 +678,41 @@ function createPiTab(group: Group, name: string): PiTab {
   sessionStrip.append(newButton, resumeButton, forkButton, cloneButton, nameButton, sessionName, commandsButton);
   const dialogPanel = document.createElement('div'); dialogPanel.className = 'pi-dialog-panel'; dialogPanel.hidden = true;
   dialogPanel.setAttribute('role', 'group'); dialogPanel.setAttribute('aria-label', 'Extension dialog');
-  container.append(directoryRow, sessionStrip, panel, strip, errorElement, dialogPanel, outputElement, promptElement, actions);
+  container.append(directoryRow, sessionStrip, panel, strip, errorElement, dialogPanel, outputElement, promptResize, promptElement, actions);
   group.root.append(container);
   const promptModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-prompt/${nextId++}` }));
   const promptEditor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(promptElement, { model: promptModel, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', minimap: { enabled: false } });
+  let promptHeight: number | undefined;
+  const resizePrompt = (height: number): void => {
+    const viewHeight: number = container.getBoundingClientRect().height;
+    if (viewHeight <= 0) return;
+    promptHeight = Math.max(60, Math.min(viewHeight * 0.75, height));
+    promptElement.style.flex = `0 0 ${promptHeight}px`;
+    promptEditor.layout();
+  };
+  promptResize.addEventListener('pointerdown', (event: PointerEvent): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    promptResize.setPointerCapture(event.pointerId);
+  });
+  promptResize.addEventListener('pointermove', (event: PointerEvent): void => {
+    if (promptResize.hasPointerCapture(event.pointerId)) {
+      resizePrompt(promptElement.getBoundingClientRect().bottom - event.clientY);
+    }
+  });
+  promptResize.addEventListener('pointerup', (event: PointerEvent): void => {
+    if (promptResize.hasPointerCapture(event.pointerId)) promptResize.releasePointerCapture(event.pointerId);
+  });
+  promptResize.addEventListener('keydown', (event: KeyboardEvent): void => {
+    if (event.key === 'Enter' || event.key === 'Escape') { promptResize.blur(); return; }
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    resizePrompt(promptElement.getBoundingClientRect().height + (event.key === 'ArrowUp' ? 24 : -24));
+  });
+  const promptResizeObserver: ResizeObserver = new ResizeObserver((): void => {
+    if (promptHeight !== undefined) resizePrompt(promptHeight);
+  });
+  promptResizeObserver.observe(container);
   registerGroupActions(promptEditor, (): Group => groups.find((item: Group): boolean => item.tabs.some((entry: Tab): boolean => entry.kind === 'pi' && entry.container === container)) ?? activeGroup);
   interface BlockEditor { element: HTMLDivElement; editor: monaco.editor.IStandaloneCodeEditor; model: monaco.editor.ITextModel; }
   const blockEditors = new Map<string, BlockEditor>();
@@ -755,7 +792,7 @@ function createPiTab(group: Group, name: string): PiTab {
     promptModel, promptEditor, sendButton, statusElement,
     modelSelect, thinkingSelect, showThinking, exportButton, clearDialogs: () => {}, statsElement, errorElement, queueElement, stopButton, steerButton, followButton, clearButton,
     busy: false, sessionControls: [newButton, resumeButton, forkButton, cloneButton, nameButton, commandsButton], sessionName,
-    refreshCommands: () => {}, resetTranscript: () => {}, disposeOutput: () => { if (frame !== undefined) cancelAnimationFrame(frame); unsubscribeOutput(); clearOutput(); }, statsVersion: 0, launchVersion: 0,
+    refreshCommands: () => {}, resetTranscript: () => {}, disposeOutput: () => { promptResizeObserver.disconnect(); if (frame !== undefined) cancelAnimationFrame(frame); unsubscribeOutput(); clearOutput(); }, statsVersion: 0, launchVersion: 0,
     conversation: new PiConversation(
       (text: string): void => { statusElement.textContent = text; updatePiSend(tab); },
       (event): void => {

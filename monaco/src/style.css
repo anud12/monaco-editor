@@ -54,7 +54,9 @@ button:disabled { opacity: .5; cursor: default; }
 .pi-block-thinking .monaco-editor { font-style: italic; }
 .pi-block-note { opacity: .7; }
 .pi-block-reply { border-left: 3px solid var(--border); }
-.pi-prompt { flex: 1; min-height: 80px; border-top: 1px solid var(--border); }
+.pi-prompt-resize { flex: 0 0 6px; cursor: row-resize; touch-action: none; background: var(--border); }
+.pi-prompt-resize:hover, .pi-prompt-resize:focus-visible { background: var(--secondary); outline: none; }
+.pi-prompt { flex: 1; min-height: 60px; }
 .pi-session-strip, .pi-strip, .pi-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 4px 6px; border-top: 1px solid var(--border); }
 .pi-strip select { min-width: 0; max-width: 240px; color: var(--primary); background: var(--background); border: 1px solid var(--border); border-radius: 3px; padding: 4px; }
 .pi-strip select:disabled { opacity: .5; }
