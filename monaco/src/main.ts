@@ -684,9 +684,29 @@ function createPiTab(group: Group, name: string): PiTab {
     blockEditors.clear();
   };
   let unsubscribeOutput = (): void => {};
+  let sticky = true;
+  let frame: number | undefined;
+  outputElement.addEventListener('scroll', () => { sticky = outputElement.scrollHeight - outputElement.scrollTop - outputElement.clientHeight <= 8; });
+  const chaseBottom = (): void => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    outputElement.scrollTop = outputElement.scrollHeight;
+    let previousHeight = outputElement.scrollHeight;
+    let frames = 0;
+    const chase = (): void => {
+      frame = undefined;
+      if (tab.closing || tab.container !== container) return;
+      const height = outputElement.scrollHeight;
+      if (height - outputElement.scrollTop - outputElement.clientHeight > 200) { sticky = false; return; }
+      outputElement.scrollTop = height;
+      frames++;
+      if (frames < 2 || (frames < 3 && height > previousHeight)) frame = requestAnimationFrame(chase);
+      previousHeight = height;
+    };
+    frame = requestAnimationFrame(chase);
+  };
   const renderBlocks = (source: readonly TranscriptBlock[], active: readonly string[]): void => {
     if (tab.closing) return;
-    const nearBottom = outputElement.scrollHeight - outputElement.scrollTop - outputElement.clientHeight <= 200;
+    const wasSticky = sticky || outputElement.scrollHeight - outputElement.scrollTop - outputElement.clientHeight <= 200;
     let blocks = [...source];
     // Limit live Monaco instances to 40 by combining the oldest non-streaming blocks.
     if (blocks.length > 40) {
@@ -707,6 +727,7 @@ function createPiTab(group: Group, name: string): PiTab {
     for (const [id, item] of blockEditors) if (!wanted.has(id)) {
       item.editor.dispose(); item.model.dispose(); item.element.remove(); blockEditors.delete(id);
     }
+    let previousElement: HTMLElement | null = null;
     for (const block of blocks) {
       let item = blockEditors.get(block.id);
       if (!item) {
@@ -722,17 +743,19 @@ function createPiTab(group: Group, name: string): PiTab {
       const value = block.lines.join('\n');
       if (item.model.getValue() !== value) item.model.setValue(value);
       item.element.style.height = `${Math.max(18, item.editor.getContentHeight())}px`;
-      outputElement.append(item.element);
+      const nextElement: Element | null = previousElement ? previousElement.nextElementSibling : outputElement.firstElementChild;
+      if (nextElement !== item.element) outputElement.insertBefore(item.element, nextElement);
+      previousElement = item.element;
       item.editor.layout();
     }
-    if (nearBottom) outputElement.scrollTop = outputElement.scrollHeight;
+    if (wasSticky) chaseBottom();
   };
   const tab: PiTab = {
     kind: 'pi', name, preview: false, container, directoryElement, folderButton,
     promptModel, promptEditor, sendButton, statusElement,
     modelSelect, thinkingSelect, showThinking, exportButton, clearDialogs: () => {}, statsElement, errorElement, queueElement, stopButton, steerButton, followButton, clearButton,
     busy: false, sessionControls: [newButton, resumeButton, forkButton, cloneButton, nameButton, commandsButton], sessionName,
-    refreshCommands: () => {}, resetTranscript: () => {}, disposeOutput: () => { unsubscribeOutput(); clearOutput(); }, statsVersion: 0, launchVersion: 0,
+    refreshCommands: () => {}, resetTranscript: () => {}, disposeOutput: () => { if (frame !== undefined) cancelAnimationFrame(frame); unsubscribeOutput(); clearOutput(); }, statsVersion: 0, launchVersion: 0,
     conversation: new PiConversation(
       (text: string): void => { statusElement.textContent = text; updatePiSend(tab); },
       (event): void => {
@@ -765,11 +788,13 @@ function createPiTab(group: Group, name: string): PiTab {
   tab.resetTranscript = (lines): void => {
     const bridge = getPiBridge(); const id = tab.sessionId;
     tab.conversation.detach(); unsubscribeOutput(); clearOutput();
+    sticky = true;
     tab.conversation = freshConversation();
     unsubscribeOutput = tab.conversation.subscribe(renderBlocks);
     tab.conversation.showThinking = showThinking.checked;
     if (bridge && id) tab.conversation.bind(bridge, id);
     tab.conversation.setBlocks(lines);
+    chaseBottom();
     tab.conversation.markReady();
   };
   const dialogs: PiExtensionRequest[] = [];

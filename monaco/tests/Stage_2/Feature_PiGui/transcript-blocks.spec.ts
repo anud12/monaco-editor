@@ -58,6 +58,23 @@ test('streaming reply occupies its editor until authoritative replacement', asyn
   expect(await transcript(page)).not.toContain('Partial response');
 });
 
+test('sticky transcript follows, pauses when scrolled up, and resumes at the bottom', async ({ page }) => {
+  await start(page);
+  await page.locator('.pi-prompt .view-lines').click(); await page.keyboard.type('SCROLL: test'); await page.locator('.pi-send').click();
+  const output = page.locator('.pi-output');
+  const step = async (n: number): Promise<void> => { await expect.poll(async () => (await blockTexts(page)).some((text) => text.includes(`SCROLL STEP ${n}`))).toBe(true); };
+  const bottom = async (): Promise<void> => { await page.waitForFunction(() => { const el = document.querySelector('.pi-output'); return el !== null && el.scrollHeight - el.scrollTop - el.clientHeight <= 8; }); };
+  await step(1); await bottom(); await step(2); await bottom();
+  await page.waitForTimeout(300);
+  const paused = await output.evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - 400); return el.scrollTop; });
+  await expect.poll(async () => output.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeGreaterThan(200);
+  await step(3);
+  await expect.poll(async () => output.evaluate((el) => el.scrollTop)).toBeCloseTo(paused, 0);
+  await output.evaluate((el) => { el.scrollTop = el.scrollHeight; }); await bottom();
+  await step(4); await bottom(); await step(5); await bottom();
+  await expect(page.locator('.pi-status')).toContainText('ready', { timeout: 15000 });
+});
+
 test('partial tool update changes only its own editor', async ({ page }) => {
   await start(page); await page.locator('.pi-prompt .view-lines').click(); await page.keyboard.type('PARTIAL: test'); await page.locator('.pi-send').click();
   await expect.poll(async () => (await blockKinds(page)).includes('pi-block-tool')).toBe(true);

@@ -67,6 +67,17 @@ function start(prompt) {
   if (prompt.startsWith('RETRY:')) { emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage: 'temporary failure' }); emit({ type: 'auto_retry_end', success: true, attempt: 2 }); }
   compacted = prompt.startsWith('COMPACT:');
   if (compacted) { emit({ type: 'compaction_start', reason: 'threshold' }); emit({ type: 'compaction_end', reason: 'threshold', result: { summary: 'summary', tokensBefore: 100, estimatedTokensAfter: 20 }, aborted: false, willRetry: false }); }
+  if (prompt.startsWith('SCROLL:')) {
+    emit({ type: 'message_start', message: { role: 'assistant' } });
+    let step = 0;
+    const update = () => {
+      step++;
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: `\nSCROLL STEP ${step}\n${('line of streaming text\n').repeat(30)}` } });
+      if (step < 6) timer = setTimeout(update, 1500);
+      else { append({ role: 'user', content: prompt }); settled(); }
+    };
+    update(); return;
+  }
   if (prompt.startsWith('PARTIAL:')) {
     emit({ type: 'tool_execution_start', toolCallId: 'partial-1', toolName: 'fake', args: {} });
     timer = setTimeout(() => {
