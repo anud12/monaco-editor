@@ -11,6 +11,8 @@ import type { TranscriptBlock } from './pi';
 import type { PiBridge, PiCommand, PiExtensionRequest, PiExtensionResponse, PiLaunchResult, PiSendResult, ThinkingLevel } from './pi-protocol';
 import './style.css';
 
+const PI_PROMPT_FONT_SIZE = 14;
+
 (window as unknown as { monaco: typeof monaco }).monaco = monaco;
 document.body.classList.toggle('desktop', __APP_MODE__ === 'desktop');
 
@@ -681,7 +683,7 @@ function createPiTab(group: Group, name: string): PiTab {
   container.append(directoryRow, sessionStrip, panel, strip, errorElement, dialogPanel, outputElement, promptResize, promptElement, actions);
   group.root.append(container);
   const promptModel: monaco.editor.ITextModel = monaco.editor.createModel('', 'plaintext', monaco.Uri.from({ scheme: 'inmemory', path: `/pi-prompt/${nextId++}` }));
-  const promptEditor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(promptElement, { model: promptModel, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', minimap: { enabled: false } });
+  const promptEditor: monaco.editor.IStandaloneCodeEditor = monaco.editor.create(promptElement, { model: promptModel, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', fontSize: PI_PROMPT_FONT_SIZE, minimap: { enabled: false } });
   let promptHeight: number | undefined;
   const resizePrompt = (height: number): void => {
     const viewHeight: number = container.getBoundingClientRect().height;
@@ -772,7 +774,7 @@ function createPiTab(group: Group, name: string): PiTab {
         element.className = `pi-block pi-block-${block.kind}`;
         outputElement.append(element);
         const model = monaco.editor.createModel('', 'plaintext');
-        const editor = monaco.editor.create(element, { model, readOnly: true, domReadOnly: true, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', minimap: { enabled: false }, glyphMargin: false, lineNumbers: 'off', folding: false, lineDecorationsWidth: 0, lineNumbersMinChars: 0, scrollBeyondLastLine: false, fontSize: 12, lineHeight: 18, scrollbar: { vertical: 'hidden', horizontal: 'hidden', alwaysConsumeMouseWheel: false }, overviewRulerLanes: 0 });
+        const editor = monaco.editor.create(element, { model, readOnly: true, domReadOnly: true, theme: 'app-theme', automaticLayout: true, wordWrap: 'on', minimap: { enabled: false }, glyphMargin: false, lineNumbers: 'off', folding: false, lineDecorationsWidth: 0, lineNumbersMinChars: 0, scrollBeyondLastLine: false, fontSize: block.kind === 'reply' ? PI_PROMPT_FONT_SIZE : 12, lineHeight: 18, scrollbar: { vertical: 'hidden', horizontal: 'hidden', alwaysConsumeMouseWheel: false }, overviewRulerLanes: 0 });
         item = { element, editor, model }; blockEditors.set(block.id, item);
         const current = item;
         editor.onDidContentSizeChange(() => { current.element.style.height = `${Math.max(18, editor.getContentHeight())}px`; editor.layout(); });

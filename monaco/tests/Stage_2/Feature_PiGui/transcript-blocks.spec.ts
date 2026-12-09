@@ -18,6 +18,12 @@ test('orders separated thinking, tool and reply blocks and updates tools in plac
   expect(await blockCount(page)).toBe(kinds.length);
   expect(kinds.filter((kind) => kind === 'pi-block-tool')).toHaveLength(2);
   expect(kinds).toContain('pi-block-user'); expect(kinds).toContain('pi-block-reply');
+  const promptFontSize = await page.locator('.pi-prompt .view-line').first().evaluate((line) => getComputedStyle(line).fontSize);
+  const replyFontSize = await page.locator('.pi-block-reply .view-line').last().evaluate((line) => getComputedStyle(line).fontSize);
+  const toolFontSize = await page.locator('.pi-block-tool .view-line').first().evaluate((line) => getComputedStyle(line).fontSize);
+  expect(promptFontSize).toBe('14px');
+  expect(replyFontSize).toBe(promptFontSize);
+  expect(toolFontSize).toBe('12px');
   const out = await transcript(page);
   expect(out).toMatch(/\n\nThinking: private thinking/);
   expect(out).not.toContain('T'.repeat(1100));
