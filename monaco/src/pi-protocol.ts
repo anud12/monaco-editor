@@ -25,6 +25,7 @@ export type PiEvent =
   | { type: 'bash-update'; id: string; delta: string }
   | { type: 'thinking-level-changed'; level: ThinkingLevel }
   | { type: 'session-info-changed'; name?: string }
+  | { type: 'entry-appended'; entry: Record<string, unknown> }
   | { type: 'launch-failed'; error: string }
   | { type: 'exited'; code: number | null; signal: string | null }
   | { type: 'prompt-accepted'; prompt: string; disposition: PromptDisposition }
@@ -70,6 +71,12 @@ export interface PiStats {
 }
 export interface PiQueue { steering: string[]; followUp: string[] }
 export type PiAccepted = { disposition: 'queued' | 'handled' };
+export interface PiSessionSummary { path: string; id: string; name?: string; mtime: number; size: number }
+export interface PiCommand { name: string; description?: string; source: 'extension' | 'prompt' | 'skill'; sourceInfo?: Record<string, unknown> }
+export interface PiCancellation { cancelled: boolean }
+export interface PiForkResult extends PiCancellation { text: string }
+export interface PiForkMessage { entryId: string; text: string }
+export interface PiEntries { entries: Record<string, unknown>[]; leafId: string | null }
 
 /** Bridge exposed by the desktop preload script as `window.piGui`. */
 export interface PiBridge {
@@ -89,6 +96,16 @@ export interface PiBridge {
   getThinkingLevels(sessionId: string): Promise<PiResult<{ levels: ThinkingLevel[] }>>;
   setThinkingLevel(sessionId: string, level: ThinkingLevel): Promise<PiResult<undefined>>;
   cycleThinkingLevel(sessionId: string): Promise<PiResult<{ level: ThinkingLevel } | null>>;
+  newSession(sessionId: string): Promise<PiResult<PiCancellation>>;
+  switchSession(sessionId: string, sessionPath: string): Promise<PiResult<PiCancellation>>;
+  fork(sessionId: string, entryId: string): Promise<PiResult<PiForkResult>>;
+  clone(sessionId: string): Promise<PiResult<PiCancellation>>;
+  getForkMessages(sessionId: string): Promise<PiResult<{ messages: PiForkMessage[] }>>;
+  getMessages(sessionId: string): Promise<PiResult<{ messages: Record<string, unknown>[] }>>;
+  getEntries(sessionId: string, since?: string): Promise<PiResult<PiEntries>>;
+  setSessionName(sessionId: string, name: string): Promise<PiResult<undefined>>;
+  listSessions(sessionId: string): Promise<PiResult<{ sessions: PiSessionSummary[] }>>;
+  getCommands(sessionId: string): Promise<PiResult<{ commands: PiCommand[] }>>;
   /** Request an orderly shutdown of a session; safe to call for unknown ids. */
   close(sessionId: string): Promise<{ ok: boolean }>;
   /** Native folder picker; resolves to null when the user cancels. */

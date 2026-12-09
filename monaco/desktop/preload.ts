@@ -22,6 +22,16 @@ const bridge: PiBridge = {
   getThinkingLevels: (sessionId) => ipcRenderer.invoke('pi:getThinkingLevels', sessionId) as ReturnType<PiBridge['getThinkingLevels']>,
   setThinkingLevel: (sessionId, level) => ipcRenderer.invoke('pi:setThinkingLevel', sessionId, level) as ReturnType<PiBridge['setThinkingLevel']>,
   cycleThinkingLevel: (sessionId) => ipcRenderer.invoke('pi:cycleThinkingLevel', sessionId) as ReturnType<PiBridge['cycleThinkingLevel']>,
+  newSession: (sessionId) => ipcRenderer.invoke('pi:newSession', sessionId) as ReturnType<PiBridge['newSession']>,
+  switchSession: (sessionId, sessionPath) => ipcRenderer.invoke('pi:switchSession', sessionId, sessionPath) as ReturnType<PiBridge['switchSession']>,
+  fork: (sessionId, entryId) => ipcRenderer.invoke('pi:fork', sessionId, entryId) as ReturnType<PiBridge['fork']>,
+  clone: (sessionId) => ipcRenderer.invoke('pi:clone', sessionId) as ReturnType<PiBridge['clone']>,
+  getForkMessages: (sessionId) => ipcRenderer.invoke('pi:getForkMessages', sessionId) as ReturnType<PiBridge['getForkMessages']>,
+  getMessages: (sessionId) => ipcRenderer.invoke('pi:getMessages', sessionId) as ReturnType<PiBridge['getMessages']>,
+  getEntries: (sessionId, since) => ipcRenderer.invoke('pi:getEntries', sessionId, since) as ReturnType<PiBridge['getEntries']>,
+  setSessionName: (sessionId, name) => ipcRenderer.invoke('pi:setSessionName', sessionId, name) as ReturnType<PiBridge['setSessionName']>,
+  listSessions: (sessionId) => ipcRenderer.invoke('pi:listSessions', sessionId) as ReturnType<PiBridge['listSessions']>,
+  getCommands: (sessionId) => ipcRenderer.invoke('pi:getCommands', sessionId) as ReturnType<PiBridge['getCommands']>,
   close(sessionId: string): Promise<{ ok: boolean }> {
     return ipcRenderer.invoke('pi:close', sessionId) as Promise<{ ok: boolean }>;
   },

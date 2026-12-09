@@ -1,4 +1,17 @@
 'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+let sessionId = 'fake-session', sessionName, messages = [], entries = [], serial = 0, failHistory = false;
+let cancelNextSwitch = process.env.PI_FAKE_CANCEL_NEXT_SWITCH === '1';
+if (process.env.PI_FAKE_SESSION_DIR) {
+  fs.mkdirSync(process.env.PI_FAKE_SESSION_DIR, { recursive: true });
+  for (const [id, name] of [['named-fixture', 'Named fixture'], ['unnamed-fixture', undefined]]) {
+    fs.writeFileSync(path.join(process.env.PI_FAKE_SESSION_DIR, `${id}.jsonl`), `${JSON.stringify({ type: 'session', id })}
+${name ? `${JSON.stringify({ type: 'session_info', name })}
+` : ''}`);
+  }
+}
+function append(message) { messages.push(message); const entry = { type: 'message', id: `entry-${++serial}`, message }; entries.push(entry); emit({ type: 'entry_appended', entry }); }
 let buffer = '';
 let cancelled = false;
 let streaming = false;
@@ -27,6 +40,7 @@ function finish(prompt) {
   emit({ type: 'message_start', message: { role: 'assistant' } });
   for (const delta of [`Echo: ${prompt} `, '', `cwd: ${process.cwd()}`]) emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta } });
   emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } });
+  append({ role: 'user', content: prompt }); append({ role: 'assistant', content: [{ type: 'text', text }] });
   settled();
 }
 function start(prompt) {
@@ -37,7 +51,7 @@ function start(prompt) {
     emit({ type: 'turn_start' }); emit({ type: 'message_start', message: { role: 'assistant' } });
     emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Partial response' } });
     emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 1, delta: 'private thinking' } });
-    timer = setTimeout(() => { emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: `Echo: ${prompt} cwd: ${process.cwd()}` }], stopReason: 'stop' } }); settled(); }, prompt.startsWith('SLOW: QUEUE') ? 5000 : 1500); return;
+    timer = setTimeout(() => { const text = `Echo: ${prompt} cwd: ${process.cwd()}`; emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } }); append({ role: 'user', content: prompt }); append({ role: 'assistant', content: [{ type: 'text', text }] }); settled(); }, prompt.startsWith('SLOW: QUEUE') ? 5000 : 1500); return;
   }
   if (prompt.startsWith('UI:')) { emit({ type: 'extension_ui_request', id: 'ui-1', method: 'confirm', title: 'Allow dangerous command?' }); timer = setTimeout(() => { emit({ type: 'extension_ui_request', id: 'ui-2', method: 'notify', message: 'Command blocked by user' }); void cancelled; finish(prompt); }, 300); return; }
   if (prompt.startsWith('RETRY:')) { emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage: 'temporary failure' }); emit({ type: 'auto_retry_end', success: true, attempt: 2 }); }
@@ -53,7 +67,21 @@ function handle(record) {
   if (record.type === 'abort') { clearTimeout(timer); streaming = false; emit({ type: 'agent_settled', aborted: true }); response(record); return; }
   if (record.type === 'steer' || record.type === 'follow_up') { (record.type === 'steer' ? steering : followUp).push(record.message); response(record, { disposition: 'queued' }); queue(); if (!streaming && record.type === 'follow_up') { const next = followUp.shift(); queue(); start(next); } return; }
   if (record.type === 'clear_queue') { const data = { steering, followUp }; steering = []; followUp = []; response(record, data); queue(); return; }
-  if (record.type === 'get_state') { response(record, { model: models[modelIndex], thinkingLevel: thinking, isStreaming: streaming, isCompacting: false, steeringMode: 'all', followUpMode: 'one-at-a-time', sessionId: 'fake-session', autoCompactionEnabled: true, messageCount: runs * 2, pendingMessageCount: steering.length + followUp.length }); return; }
+  if (record.type === 'get_commands') { setTimeout(() => response(record, { commands: [{ name: 'review', description: 'Review changes', source: 'extension' }, { name: 'inspect', description: 'Inspect code', source: 'extension' }, { name: 'deploy', description: 'Deploy skill', source: 'skill' }, { name: 'plan', description: 'Plan template', source: 'prompt' }] }), Number(process.env.PI_FAKE_COMMAND_DELAY || 0)); return; }
+  if (record.type === 'get_messages') { if (failHistory) { failHistory = false; emit({ id: record.id, type: 'response', command: record.type, success: false, error: 'History unavailable' }); } else response(record, { messages }); return; }
+  if (record.type === 'get_entries') { response(record, { entries, leafId: entries.at(-1)?.id || null }); return; }
+  if (record.type === 'get_last_assistant_text') { const last = [...messages].reverse().find(m => m.role === 'assistant'); response(record, { text: last?.content?.[0]?.text || null }); return; }
+  if (record.type === 'get_fork_messages') { response(record, { messages: entries.filter(e => e.message.role === 'user').map(e => ({ entryId: e.id, text: e.message.content })) }); return; }
+  if (record.type === 'set_session_name') { sessionName = record.name; response(record); emit({ type: 'session_info_changed', name: sessionName }); return; }
+  if (record.type === 'new_session' || record.type === 'switch_session' || record.type === 'fork' || record.type === 'clone') {
+    if (record.type === 'switch_session' && cancelNextSwitch) { cancelNextSwitch = false; response(record, { cancelled: true }); return; }
+    if (record.type === 'new_session') { messages = []; entries = []; sessionName = undefined; }
+    if (record.type === 'switch_session') { sessionName = record.sessionPath.includes('named-fixture') && !record.sessionPath.includes('unnamed-fixture') ? 'Named fixture' : undefined; messages = []; entries = []; append({ role: 'user', content: 'Fixture first question' }); append({ role: 'assistant', content: [{ type: 'text', text: 'Fixture answer' }] }); append({ role: 'user', content: 'Fixture second question' }); }
+    if (record.type === 'fork') { const index = entries.findIndex(e => e.id === record.entryId); if (index >= 0) { entries = entries.slice(0, index); messages = entries.map(e => e.message); } }
+    sessionId = `fake-${++serial}`; if (process.env.PI_FAKE_FAIL_HISTORY === record.type) failHistory = true;
+    response(record, { cancelled: false, ...(record.type === 'fork' ? { text: '' } : {}) }); emit({ type: 'session_info_changed', name: sessionName }); return;
+  }
+  if (record.type === 'get_state') { response(record, { model: models[modelIndex], thinkingLevel: thinking, isStreaming: streaming, isCompacting: false, steeringMode: 'all', followUpMode: 'one-at-a-time', sessionId, sessionName, autoCompactionEnabled: true, messageCount: messages.length, pendingMessageCount: steering.length + followUp.length }); return; }
   if (record.type === 'get_session_stats') { response(record, { sessionId: 'fake-session', userMessages: runs, assistantMessages: runs, toolCalls: 0, toolResults: 0, totalMessages: runs * 2, tokens: { input: runs * 10, output: runs * 5, cacheRead: 0, cacheWrite: 0, total: runs * 15 }, cost: runs * 0.01, contextUsage: compacted ? null : { tokens: runs * 15, contextWindow: 1000, percent: runs } }); return; }
   if (record.type === 'get_available_models') { response(record, { models }); return; }
   if (record.type === 'set_model') { const index = models.findIndex((model) => model.provider === record.provider && model.id === record.modelId); if (index < 0) { emit({ id: record.id, type: 'response', command: record.type, success: false, error: 'Model not found' }); return; } modelIndex = index; response(record, models[modelIndex]); return; }

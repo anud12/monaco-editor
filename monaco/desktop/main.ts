@@ -1,9 +1,9 @@
 import { app, BrowserWindow, dialog, Menu, ipcMain, session, shell } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, readdirSync, lstatSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { PiEvent, ThinkingLevel } from '../src/pi-protocol.js';
+import type { PiEvent, PiSessionSummary, ThinkingLevel } from '../src/pi-protocol.js';
 
 interface PiSession {
   id: string;
@@ -41,8 +41,22 @@ function errorMessage(error: unknown): string {
  * Locate the installed Pi CLI. `PI_COMMAND` is a documented test seam that overrides the
  * lookup (a `.js/.cjs/.mjs` path is run through Node, anything else is spawned directly).
  */
+function sessionDirectory(): string {
+  return path.resolve(process.env.DESKTOP_TEST === '1' && process.env.PI_SESSION_DIR
+    ? process.env.PI_SESSION_DIR : path.join(app.getPath('userData'), 'pi-sessions'));
+}
+
+function validatedSessionPath(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 4096 || !path.isAbsolute(value) || !value.toLowerCase().endsWith('.jsonl')) throw new Error('Invalid session path.');
+  const root = realpathSync(sessionDirectory());
+  const resolved = realpathSync(value);
+  const relative = path.relative(root, resolved);
+  if (!relative || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative) || !lstatSync(resolved).isFile()) throw new Error('Session path must be a file inside the session directory.');
+  return resolved;
+}
+
 function resolvePiCommand(): { file: string; args: string[] } {
-  const args: string[] = ['--mode', 'rpc', '--no-session'];
+  const args: string[] = ['--mode', 'rpc', '--session-dir', sessionDirectory()];
   const override: string | undefined = process.env.PI_COMMAND;
   if (override) {
     if (/\.(js|cjs|mjs)$/i.test(override)) return { file: 'node', args: [override, ...args] };
@@ -176,6 +190,7 @@ function handlePiRecord(session: PiSession, record: Record<string, unknown>, sen
     case 'thinking_level_changed':
       if (typeof record['level'] === 'string' && levels.includes(record['level'])) sendEvent({ type: 'thinking-level-changed', level: record['level'] as ThinkingLevel }); return;
     case 'session_info_changed': sendEvent({ type: 'session-info-changed', ...(typeof record['name'] === 'string' ? { name: record['name'] } : {}) }); return;
+    case 'entry_appended': if (isRecord(record['entry'])) sendEvent({ type: 'entry-appended', entry: record['entry'] }); return;
     case 'message_update': {
       const update: unknown = record['assistantMessageEvent'];
       if (!isRecord(update)) return;
@@ -303,6 +318,7 @@ ipcMain.handle('pi:launch', (event: Electron.IpcMainInvokeEvent, directory: unkn
   const window: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
   if (!window || window.isDestroyed()) return Promise.resolve({ ok: false, error: 'No owning window for this session.' });
   const cwd: string = path.resolve(directory);
+  try { mkdirSync(sessionDirectory(), { recursive: true }); } catch (error) { return Promise.resolve({ ok: false, error: `Cannot create session directory: ${errorMessage(error)}` }); }
   const command: { file: string; args: string[] } = resolvePiCommand();
   const attempt: string = `Command: ${JSON.stringify(command.file)}, args: ${JSON.stringify(command.args)}, cwd: ${JSON.stringify(cwd)}.`;
   let child: ChildProcessWithoutNullStreams;
@@ -377,6 +393,9 @@ const commands: Record<string, string> = {
   getState: 'get_state', getStats: 'get_session_stats', getModels: 'get_available_models',
   setModel: 'set_model', cycleModel: 'cycle_model', getThinkingLevels: 'get_available_thinking_levels',
   setThinkingLevel: 'set_thinking_level', cycleThinkingLevel: 'cycle_thinking_level',
+  newSession: 'new_session', switchSession: 'switch_session', fork: 'fork', clone: 'clone',
+  getForkMessages: 'get_fork_messages', getMessages: 'get_messages', getEntries: 'get_entries',
+  setSessionName: 'set_session_name', getCommands: 'get_commands',
 };
 for (const [channel, kind] of Object.entries(commands)) {
   ipcMain.handle(`pi:${channel}`, (event: Electron.IpcMainInvokeEvent, id: unknown, ...args: unknown[]): Promise<RpcResult> => {
@@ -393,6 +412,13 @@ for (const [channel, kind] of Object.entries(commands)) {
     } else if (kind === 'set_thinking_level') {
       if (typeof args[0] !== 'string' || !levels.includes(args[0])) return Promise.resolve({ ok: false, error: 'Invalid thinking level.' });
       payload['level'] = args[0];
+    } else if (kind === 'switch_session') {
+      try { payload['sessionPath'] = validatedSessionPath(args[0]); } catch { return Promise.resolve({ ok: false, error: 'Invalid session path or path outside the session directory.' }); }
+    } else if (kind === 'fork' || kind === 'set_session_name' || kind === 'get_entries') {
+      const value = args[0];
+      if (kind === 'get_entries' && value === undefined) { /* cursor is optional */ }
+      else if (typeof value !== 'string' || value.length > 4096 || (kind !== 'set_session_name' && !value.trim())) return Promise.resolve({ ok: false, error: 'Invalid command argument.' });
+      else payload[kind === 'fork' ? 'entryId' : kind === 'get_entries' ? 'since' : 'name'] = value;
     }
     const requestId = `req-${session.nextRequest++}`;
     return new Promise((resolve) => {
@@ -403,6 +429,37 @@ for (const [channel, kind] of Object.entries(commands)) {
     });
   });
 }
+
+ipcMain.handle('pi:listSessions', (event: Electron.IpcMainInvokeEvent, id: unknown): { ok: true; data: { sessions: PiSessionSummary[] } } | { ok: false; error: string } => {
+  const owner = typeof id === 'string' ? piSessions.get(id) : undefined;
+  if (!owner || owner.window.webContents !== event.sender || owner.closing) return { ok: false, error: 'No active Pi session for this tab.' };
+  try {
+    const root = sessionDirectory();
+    mkdirSync(root, { recursive: true });
+    const sessions: PiSessionSummary[] = [];
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.jsonl')) continue;
+      try {
+        const file = validatedSessionPath(path.join(root, entry.name));
+        const stat = lstatSync(file);
+        let sessionId = entry.name.slice(0, -6);
+        let name: string | undefined;
+        // Bound synchronous parsing for large transcripts; metadata is optional.
+        if (stat.size <= 1024 * 1024) for (const line of readFileSync(file, 'utf8').split('\n')) {
+          try {
+            const record: unknown = JSON.parse(line);
+            if (!isRecord(record)) continue;
+            if (record['type'] === 'session' && typeof record['id'] === 'string') sessionId = record['id'];
+            if (record['type'] === 'session_info' && typeof record['name'] === 'string') name = record['name'];
+          } catch { /* tolerate incomplete or malformed records */ }
+        }
+        sessions.push({ path: file, id: sessionId, ...(name !== undefined ? { name } : {}), mtime: stat.mtimeMs, size: stat.size });
+      } catch { /* files may disappear during enumeration */ }
+    }
+    sessions.sort((a, b) => b.mtime - a.mtime);
+    return { ok: true, data: { sessions } };
+  } catch (error) { return { ok: false, error: `Cannot list sessions: ${errorMessage(error)}` }; }
+});
 
 ipcMain.handle('pi:close', (event: Electron.IpcMainInvokeEvent, id: unknown): { ok: boolean } => {
   const session: PiSession | undefined = typeof id === 'string' ? piSessions.get(id) : undefined;
